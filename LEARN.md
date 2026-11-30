@@ -312,8 +312,13 @@ already holds those cookies".
     folder"; stale copies would make Chrome refuse to start;
   - `Login Data`, Chrome's saved-passwords database, because we never copy passwords;
   - the caches. Chrome rebuilds them, and leaving them out cut the copy from 1.7 GB to 40 MB.
-- **Same launch as before:** `open_browser()` uses the old `BrowserManager.setup()`
-  arguments exactly (`OLD_LAUNCH_ARGS`, viewport 1366×768, 30 s default timeout).
+- **Almost the same launch as before:** `open_browser()` uses the old
+  `BrowserManager.setup()` arguments (`OLD_LAUNCH_ARGS`, viewport 1366×768, 30 s default
+  timeout), minus two unsafe flags:
+  - `--no-sandbox` turned off Chrome's security sandbox, which stops a malicious page
+    from reaching your computer.
+  - `--disable-blink-features=AutomationControlled` hid from LinkedIn that a script was
+    driving the browser.
   - The old code actually ran Playwright's **bundled Chromium**. Now it runs your installed
     **Google Chrome** (`channel="chrome"`).
   - The cookies still work because Playwright starts both browsers with

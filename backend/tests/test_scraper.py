@@ -222,6 +222,8 @@ def test_chrome_profile_mode_uses_installed_chrome_with_old_args(monkeypatch, tm
     assert kwargs["channel"] == "chrome"
     assert kwargs["user_data_dir"] == str(tmp_path / "chrome_profile")
     assert kwargs["args"] == scraper.OLD_LAUNCH_ARGS
+    assert "--no-sandbox" not in kwargs["args"]
+    assert not any("AutomationControlled" in a for a in kwargs["args"])
     assert kwargs["viewport"] == {"width": 1366, "height": 768}
     assert kwargs["headless"] is False
 

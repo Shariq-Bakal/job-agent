@@ -235,11 +235,11 @@ def _fill_job(job: Job, raw: RawPost, result) -> None:
 
 # ---------- browser ----------
 
-# The exact launch arguments of the old extractor's BrowserManager.setup().
+# The old extractor's BrowserManager.setup() launch arguments, minus two unsafe ones:
+# --no-sandbox (turns off Chrome's security sandbox) and
+# --disable-blink-features=AutomationControlled (hides automation from the website).
 OLD_LAUNCH_ARGS = [
     "--no-first-run",
-    "--no-sandbox",
-    "--disable-blink-features=AutomationControlled",
     "--disable-features=IsolateOrigins,site-per-process",
     "--disable-background-timer-throttling",
     "--disable-backgrounding-occluded-windows",
