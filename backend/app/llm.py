@@ -129,9 +129,14 @@ def _create(client, model, messages, json_mode, temperature) -> str:
     return response.choices[0].message.content or ""
 
 
+KEY_RE = re.compile(r"\b(?:sk|gsk|xai)[-_][A-Za-z0-9_\-*]{6,}")
+
+
 def _short(exc: Exception) -> str:
+    """A short, safe error text for logs and the UI. Some providers echo part of
+    the API key in 401 messages, so anything that looks like a key is hidden."""
     status = getattr(exc, "status_code", None)
-    message = getattr(exc, "message", None) or str(exc)
+    message = KEY_RE.sub("[hidden key]", getattr(exc, "message", None) or str(exc))
     return f"HTTP {status}: {message[:200]}" if status else message[:200]
 
 

@@ -123,16 +123,18 @@ The big payoff of `Depends` is that it's **swappable**, which is what the tests 
 Look at `backend/tests/conftest.py`:
 
 ```python
-engine = create_engine("sqlite://", ..., poolclass=StaticPool)   # in-memory
-SQLModel.metadata.create_all(engine)
-...
-app.dependency_overrides[get_session] = lambda: session
+test_engine = create_engine("sqlite://", ..., poolclass=StaticPool)   # in-memory
+SQLModel.metadata.create_all(test_engine)
+monkeypatch.setattr(db, "engine", test_engine)                       # swap the app's engine
 ```
 
 - **`sqlite://`** (no file path) means a database that lives only in RAM and vanishes
   when the test ends.
-- **`dependency_overrides`** tells FastAPI: "wherever a route asks for `get_session`,
-  give it this test session instead." The route code doesn't change at all.
+- **Swapping `db.engine`** means every session the app opens, in routes (`get_session`) *and*
+  in background tasks (`new_session`), now talks to the test database. The route code doesn't
+  change at all. (Phase 1 used `app.dependency_overrides[get_session]`, which is FastAPI's
+  built-in way to replace a dependency. But background tasks don't use dependencies, so from
+  Part B on we swap the engine instead.)
 
 Why bother:
 
@@ -780,3 +782,194 @@ Machine: this laptop, SQLite 3.45, 50,000 jobs. Times are server-side averages o
    transactions might be lost. The database can't be corrupted. That's fine for this app.
 5. *How do you prevent an N+1 regression?* With a test that counts SELECTs for 5 and 50 items
    and asserts they're equal.
+
+---
+
+# Part G: strict review of the whole codebase
+
+## What the review found and fixed
+| # | Problem | Kind | Fix |
+|---|---|---|---|
+| 1 | Any website you visit could make your browser send a "simple" POST to `localhost:8000/send/queue`, `/scrape` or `/jobs/{id}/draft`. CORS only hides the *response*; the action still runs (CSRF). | Security | `app/security.py`: every POST/PUT/PATCH needs the header `X-Job-Agent: 1`. Another site can't add a custom header without a CORS preflight, and only `localhost:3000` passes it. Foreign `Origin` → 403. |
+| 2 | DNS rebinding: a hostile domain resolving to 127.0.0.1 could reach the API | Security | `TrustedHostMiddleware(allowed_hosts=["localhost", "127.0.0.1"])`. `run.sh` binds to 127.0.0.1 only. |
+| 3 | `PATCH /jobs/{id}` could set `approved` with no reviewed draft, skipping the human gate | Logic / safety | Manual statuses are limited to `new, rejected, replied, interview, bounced`. Only the approve route and the sender set the others. |
+| 4 | Race: the send queue loads job ids once. "Re-run AI" during the 45–120 s wait reset a job to `drafted`, but it would still be sent. | Race condition | `session.refresh(job)` + "still approved?" right before each send. |
+| 5 | A newline in a subject (from the LLM or a manual edit) raised `ValueError` and crashed the whole queue. It's also an email header-injection risk. | Bug / security | Subjects are flattened to one line in the Pydantic models, in `PUT /drafts` and in `build_message`. A bad message now skips only that job. |
+| 6 | The batch and a manual "Re-run AI" on the same job could run at once, leaving 4 drafts | Race condition | Per-job "being drafted" set with a lock → second call gets 409 |
+| 7 | Prompt injection: LinkedIn post text went straight into the prompts | AI security | The post is wrapped in `<post>…</post>`, and the prompts say it's untrusted and to ignore instructions inside it. code_checks and human approval are the final guard. |
+| 8 | Provider error messages can echo part of an API key, shown in logs and the UI | Secrets | Key-like strings (`sk-…`, `gsk_…`, `xai-…`) are replaced with `[hidden key]`. |
+| 9 | No delay after a bounced email, so the next SMTP conversation followed immediately | Safety | Delay after every SMTP attempt (sent or bounced) |
+| 10 | Settings weren't validated: `MIN_DELAY > MAX_DELAY` crashed `random.uniform` later, and negative limits were allowed | Error handling | `Field(ge=…)` + a `model_validator`. A bad `.env` fails at startup with a clear message. |
+| 11 | Unbounded inputs (`notes`, `post_text`, `role`, search list) | Robustness | `max_length` on every text field. `PATCH /applications` can't set `dry_run`. |
+| 12 | Our own log lines (LLM calls, sends) were invisible under uvicorn | Operability | `logging.basicConfig(level=INFO)` in `main.py` |
+| 13 | The SQLite folder wasn't created if missing (fresh clone) | Error handling | `create_db_and_tables` creates it |
+| 14 | A locked browser profile (when `--login` is still open) gave a cryptic Playwright error | Error handling | Friendly message: "close the other browser window" |
+| 15 | The job page rendered `post_url` as a link without checking it | Security (defence in depth) | The link is only shown if it starts with `https://www.linkedin.com/` |
+| 16 | `qwen/qwen3-32b` in `.env.example` is deprecated on Groq | Config | `qwen/qwen3.8-27b` and `grok-4.3`, plus how to list live models |
+
+I also checked: secrets are never logged or committed, and `.env`, `my_profile.json`,
+the resume and the browser profile are all git-ignored. Background tasks don't block HTTP
+responses (tested on a real uvicorn server: 13 ms response while a 3 s task ran). SQL is
+always parameterized; the only f-string SQL is a fixed list of index names in `db.py`.
+
+## New tests
+- `tests/test_security.py`: no header, foreign origin, preflight and wrong host.
+- `tests/test_end_to_end.py`: one post goes through filters, job, mocked LLMs, approve,
+  DRY_RUN send, and ends as an application with `follow_up_on` = +6 days.
+- Plus tests for every fix above (status gate, header injection, unapproved mid-queue,
+  delay after bounce, key redaction, wrapped post, double-draft guard, settings validation).
+
+## What I would improve next
+1. **Reply detection:** read the inbox (IMAP) to mark `replied` and catch bounces that arrive
+   later as emails (`SMTPRecipientsRefused` only catches immediate refusals).
+2. **Follow-up drafts:** one click on a due follow-up drafts a short, polite reminder through
+   the same writer → reviewer → code_checks pipeline.
+3. **Scheduling:** run "scrape → draft" every morning automatically, leaving only the approve
+   step for you.
+4. **Database migrations with Alembic** instead of `create_all` + `create_missing_indexes`,
+   so column changes don't need a fresh database.
+5. **A stop button for scraping, and keyset pagination**, so long scrapes can be cancelled and
+   every jobs page loads equally fast at any size.
+
+---
+
+# The full journey of ONE job
+
+A recruiter posts: *"We are hiring a React Developer at Acme (1-3 years, Remote). Send your CV
+to Careers@Acme.com"*.
+
+1. **Dashboard → "Start scraping".** `frontend/app/page.js` calls `startScrape()` in
+   `lib/api.js`, which sends `POST /scrape` with the `X-Job-Agent` header.
+2. **Security.** `app/security.py` `LocalOnlyMiddleware` checks the header and Origin, then
+   `TimingMiddleware` starts the clock.
+3. **`routes/scrape.py` `start_scrape`** calls `scraper.try_start()` (lock: one run at a time),
+   then `BackgroundTasks.add_task(scraper.run_scrape)`, and returns `{"started": true}` at once.
+4. **`scraper.run_scrape`** calls `_start_playwright()` and `open_browser()` (the persistent
+   profile in `data/browser_profile`), then `_check_login()`.
+5. **`scraper._run_one_search` → `scrape_search(page, "react hiring")`**: opens
+   `build_search_url()` (past 24 h, newest first), then loops `EXPAND_JS` → `EXTRACT_JS` →
+   `SCROLL_JS` with 2–5 s waits. It returns `{author, headline, text, post_url}`.
+6. **`scraper.save_posts(session, posts)`**: `_new_posts()` runs one query for all known
+   `text_hash`es. Then `RawPost` rows are inserted, and one query loads existing jobs for all
+   emails.
+7. **`filters.evaluate_post(text, settings)`**:
+   - `extract_emails` finds `careers@acme.com` (lowercased by `normalize_email`).
+   - `is_job_seeker_post` → no. `is_ten_post` → no. `find_reject_word` → none.
+   - `min_years_required` → 1 (≤ 3). `has_hiring_signal` → "hiring".
+   - `detect_technologies` → `["React"]`. `matches_location` → no list, so OK.
+   - Result: `FilterResult(passed=True, …)`.
+8. **`scraper._save_job` → `_fill_job`** creates `Job(email="careers@acme.com",
+   status="new", technology="React", min_years=1)`. One `session.commit()` for the batch,
+   then a 20–60 s wait and the next search.
+9. **Dashboard → "Draft 10 new jobs"** sends `POST /drafts/batch`. `routes/drafts.py`
+   `draft_batch` selects the newest `new` job ids, and `run_batch` runs in the background.
+10. **`agent.run_pipeline(session, job_id)`** (guarded against running twice):
+    - `load_profile()` reads `data/my_profile.json`.
+    - **`classify_post`**: `llm.chat_json("qwen", CLASSIFY_PROMPT, wrap_post(text))` →
+      `llm.chat` (retries 429 with 2/4/8 s) → `strip_think` → `parse_json`. The result goes
+      into the `Classification` model, where `clean_field` removes junk.
+    - `_apply_classification` sets `role="React Developer"`, `company="Acme"`,
+      `location="Remote"`.
+    - **`write_email`** (Qwen) → `Draft` V1.
+    - **`review_email`** (Grok; on any `LLMError` → Qwen, `"qwen-fallback"`) → `Review` with
+      a score, issues, made-up claims and V2.
+    - **`code_checks`** on V2: word count, placeholders, every number in the profile or the
+      post, spam words, GitHub link, "Resume attached". If there are problems, `review_email`
+      runs once more with the problem list.
+    - **`_save_drafts`** writes `EmailDraft` v1 + v2 and sets `job.status = "drafted"`.
+11. **You open `/jobs/42`.** `app/jobs/[id]/page.js` → `<Suspense>` → `JobDetailRoute`
+    (`useParams`) → `JobDetail` → `getJob(42)` → `GET /jobs/42` (`routes/jobs.py`
+    `get_job`: job + raw post + drafts). You see the post | V1 | score, issues, V2.
+12. **You fix a word and click "Save & Approve".** `PUT /drafts/7` (`edit_draft` saves and
+    returns `code_checks` problems), then `POST /jobs/42/approve` (`approve_job`: must be
+    drafted and have a V2), which sets status `approved`.
+13. **Dashboard → "Send approved"** → `POST /send/queue`. `routes/send.py` calls
+    `mailer.check_config()` (resume is a PDF? Gmail password when live?) and `try_start()`,
+    then `run_queue` runs in the background.
+14. **`mailer.run_queue` → `_send_all`** checks the daily limit, then **`_send_one`**:
+    - `session.refresh(job)`: still approved?
+    - `skip_reason`: already emailed? per-company limit?
+    - `latest_v2` → `build_message` (one-line subject + resume as `application/pdf`).
+    - **DRY_RUN:** print. **Live:** `Mailer.send` (one SMTP login for the whole run).
+15. **`mailer.record`** saves `Application(status="sent", sent_at=now,
+    follow_up_on=now+6 days)` and sets `job.status = "sent"`. Then
+    `stop_event.wait(random 45–120 s)` before the next email.
+16. **Six days later, `/tracker`** (`app/tracker/page.js`) calls
+    `GET /applications?due_followup=true` (`routes/applications.py`: one JOIN query, uses the
+    `sent_at` index). The row is highlighted "due".
+17. **They reply. You pick "interview"** → `PATCH /applications/5` → `update_application`
+    sets the application to `interview` and the job to `interview`. The dashboard counts
+    (`GET /stats`, one GROUP BY) update.
+
+---
+
+# 60-second interview pitch
+
+"I rebuilt my own job-search automation, a set of scripts I'd written before, as a real
+full-stack app, and the rebuild was driven by a code review of my old version. The old
+scripts emailed job seekers as if they were recruiters, emailed the same person twice because
+of uppercase emails, sent the same template to everyone, and had a password hardcoded in the
+code.
+
+The new version is FastAPI with SQLite on the backend and Next.js on the frontend. Playwright
+collects LinkedIn posts, and pure, tested rule-based filters drop the wrong ones before any AI
+is involved. Then a reflection pipeline runs: Qwen on Groq writes a personal draft, Grok
+reviews it against my resume-only profile, and deterministic code checks reject any number
+that isn't in my resume. I approve every email by hand. The sender is DRY-RUN by default, uses
+one SMTP connection, and enforces daily and per-company limits with random delays.
+
+I measured performance on 50,000 seeded jobs. A composite index halved a filtered query, and
+removing an index that misled SQLite's planner sped up the tracker. Batching commits and
+enabling WAL took saving 200 posts from 41 seconds to 0.2. There are 191 tests, with every
+external service mocked, plus an end-to-end test."
+
+---
+
+# 20 interview questions (whole project)
+
+1. **Why FastAPI?** Type hints become request validation, response shapes and free `/docs`.
+   It's like Express plus a schema validator, built in.
+2. **What does `Depends(get_session)` do?** FastAPI calls `get_session` for each request,
+   injects the session, and closes it after the response (the code after `yield`).
+3. **SQLModel vs Pydantic?** A Pydantic model validates data. SQLModel with `table=True` is
+   also a SQLAlchemy table, so one class is both the schema and the table.
+4. **Why rules before AI?** They're free, instant, deterministic and testable, and they cut
+   LLM calls to posts that are plausibly right.
+5. **How did you fix "react" matching "reaction"?** Whole-word regexes with lookarounds
+   `(?<![\w])react(?![\w])`, after removing emails and URLs from the text.
+6. **Why is the TEN check case-sensitive?** "TEN" (the network) vs "ten openings". The old
+   case-insensitive check blocked real jobs.
+7. **What is reflection in your agent?** A writer model drafts, a different reviewer model
+   critiques and rewrites, and failed code checks are sent back once more.
+8. **How do you stop hallucinated claims?** A profile-only prompt, the reviewer's
+   `made_up_claims`, a `code_checks` rule that every number must be in the profile, and human
+   approval.
+9. **How do you handle rate limits?** Retry only 429s, timeouts and connection errors, with
+   2, 4 and 8 s backoff. Auth and credit errors fail at once.
+10. **What happens if Grok is down?** `review_email` catches `LLMError` and asks Qwen;
+    `model_used = "qwen-fallback"` is stored.
+11. **Why must the app start without API keys?** Clients are created lazily. A missing key
+    raises `LLMConfigError`, and the route returns 503 with the key's name.
+12. **How do you test without real services?** Fake OpenAI client, fake `smtplib.SMTP`, fake
+    Playwright page, injected `sleep` and `clock`, and an in-memory SQLite swapped into
+    `db.engine`.
+13. **What makes the sender safe?** DRY_RUN default, human approval, daily and per-domain
+    limits, random delays, never twice, stopping on auth errors or 3 network errors, and a
+    status re-check before every send.
+14. **Why one SMTP connection?** One login instead of 70 (faster, and it doesn't look like an
+    attack); it reconnects once on disconnect.
+15. **How do background tasks work here?** `BackgroundTasks` runs after the response is sent,
+    in a thread. Progress lives in an in-memory status object behind a lock, and the frontend
+    polls it every 3 s.
+16. **Which race conditions did you fix?** Double start (lock + 409), the same job drafted
+    twice (per-job guard), and a job unapproved while queued (refresh before send).
+17. **Why isn't CORS enough for security?** CORS blocks reading responses, not sending simple
+    requests. A required custom header forces a preflight, which only localhost:3000 passes.
+18. **Your biggest performance win?** Writes: one commit per batch and WAL mode
+    (41 s → 0.18 s for 200 posts; PATCH 127 ms → 3.5 ms). I found it with cProfile.
+19. **What is an N+1 query and where did you have one?** One query per item in a loop. In
+    `save_posts` there were 2 lookups per post; now one `IN (...)` query each, and a test
+    asserts the SELECT count doesn't grow.
+20. **Why are there server and client components in Next.js?** Server components render on
+    the server with no state. Pages with buttons, polling and forms use `"use client"`. The
+    `[id]` page wraps `useParams` in `<Suspense>` because Next 16 pre-renders a static shell.

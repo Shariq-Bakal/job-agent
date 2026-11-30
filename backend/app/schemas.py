@@ -2,9 +2,9 @@
 
 Think of them as the "contract" of the API: what the frontend may send
 and what it gets back."""
-from datetime import datetime
+from typing import Literal
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
 
 from app.models import Application, ApplicationStatus, EmailDraft, Job, JobStatus, RawPost
 
@@ -13,15 +13,20 @@ from app.models import Application, ApplicationStatus, EmailDraft, Job, JobStatu
 
 class JobCreate(BaseModel):
     email: EmailStr
-    role: str | None = None
-    company: str | None = None
-    post_text: str | None = None
+    role: str | None = Field(default=None, max_length=100)
+    company: str | None = Field(default=None, max_length=100)
+    post_text: str | None = Field(default=None, max_length=20_000)
+
+
+# Statuses you may set by hand. "drafted", "approved" and "sent" only come from
+# their own steps (draft / approve / send), so the review gate can't be skipped.
+ManualJobStatus = Literal["new", "rejected", "replied", "interview", "bounced"]
 
 
 class JobUpdate(BaseModel):
-    status: JobStatus | None = None
-    notes: str | None = None
-    reject_reason: str | None = None
+    status: ManualJobStatus | None = None
+    notes: str | None = Field(default=None, max_length=2000)
+    reject_reason: str | None = Field(default=None, max_length=300)
 
 
 class JobList(BaseModel):
@@ -43,6 +48,11 @@ class DraftEdit(BaseModel):
     subject: str = Field(min_length=3, max_length=200)
     body: str = Field(min_length=20, max_length=5000)
 
+    @field_validator("subject")
+    @classmethod
+    def _one_line(cls, value: str) -> str:
+        return " ".join(value.split())  # no line breaks in an email header
+
 
 class DraftEditResult(BaseModel):
     draft: EmailDraft
@@ -57,6 +67,11 @@ class PipelineOut(BaseModel):
     feedback: dict
 
 
+class ScrapeRequest(BaseModel):
+    searches: list[str] | None = Field(default=None, max_length=20)  # default: SCRAPE_SEARCHES
+    max_minutes_per_search: float | None = Field(default=None, gt=0, le=30)
+
+
 class BatchRequest(BaseModel):
     limit: int = Field(default=10, ge=1, le=50)
 
@@ -64,7 +79,8 @@ class BatchRequest(BaseModel):
 # ---------- applications ----------
 
 class ApplicationUpdate(BaseModel):
-    status: ApplicationStatus | None = None
+    # "dry_run" is set only by the sender, never by hand.
+    status: Literal["sent", "replied", "interview", "rejected", "bounced"] | None = None
     notes: str | None = Field(default=None, max_length=2000)
 
 

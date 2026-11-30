@@ -52,7 +52,7 @@ def get_job(job_id: int, session: Session = Depends(get_session)):
     job = get_job_or_404(session, job_id)
     raw_post = session.get(RawPost, job.raw_post_id) if job.raw_post_id else None
     drafts = session.exec(
-        select(EmailDraft).where(EmailDraft.job_id == job.id).order_by(EmailDraft.version)
+        select(EmailDraft).where(EmailDraft.job_id == job.id).order_by(EmailDraft.version, EmailDraft.id.desc())
     ).all()
     return JobDetail(job=job, raw_post=raw_post, drafts=drafts)
 

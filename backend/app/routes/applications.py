@@ -12,9 +12,9 @@ router = APIRouter(prefix="/applications", tags=["applications"])
 
 # When you mark an application, the job follows along.
 JOB_STATUS_FOR = {
-    ApplicationStatus.replied: JobStatus.replied,
-    ApplicationStatus.interview: JobStatus.interview,
-    ApplicationStatus.bounced: JobStatus.bounced,
+    "replied": JobStatus.replied,
+    "interview": JobStatus.interview,
+    "bounced": JobStatus.bounced,
 }
 
 

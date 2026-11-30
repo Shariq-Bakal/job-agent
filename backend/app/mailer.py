@@ -45,12 +45,17 @@ def build_message(to: str, subject: str, body: str, resume_path: Path,
     msg = EmailMessage()
     msg["From"] = formataddr((sender_name, sender)) if sender_name else sender
     msg["To"] = to
-    msg["Subject"] = subject
+    msg["Subject"] = one_line(subject)  # a newline in a header = header injection
     msg["Message-ID"] = make_msgid(domain=sender.split("@")[-1] or "localhost")
     msg.set_content(body)
     msg.add_attachment(resume_path.read_bytes(), maintype="application", subtype="pdf",
                        filename=resume_path.name)
     return msg
+
+
+def one_line(text: str) -> str:
+    """'Hello\nBcc: x@y.com' -> 'Hello Bcc: x@y.com' (no line breaks in headers)."""
+    return " ".join(text.split())
 
 
 def check_config() -> None:
@@ -246,21 +251,27 @@ def _send_all(session: Session, mailer: Mailer | None, wait) -> None:
                 return
             continue
         network_errors = 0
-        if result == "sent" and index < len(job_ids) - 1:
+        # Wait after every real SMTP conversation (sent OR bounced), not after skips.
+        if result in ("sent", "bounced") and index < len(job_ids) - 1:
             wait(random.uniform(settings.MIN_DELAY_SECONDS, settings.MAX_DELAY_SECONDS))
 
 
 def _send_one(session: Session, job: Job, mailer: Mailer | None) -> str:
     """Send one job. Returns "sent", "skipped", "bounced", "network" or "stop"."""
+    session.refresh(job)  # the queue started minutes ago: is it STILL approved?
     reason = skip_reason(session, job)
+    if job.status != JobStatus.approved:
+        reason = f"no longer approved (now {job.status.value})"
     draft = latest_v2(session, job.id)
     if reason or draft is None:
-        status.skipped.append({"job_id": job.id, "email": job.email, "reason": reason or "no V2 draft"})
-        return "skipped"
+        return _skip(job, reason or "no V2 draft")
 
     status.current_email = job.email
-    msg = build_message(job.email, draft.subject, draft.body, settings.resume_file,
-                        settings.GMAIL_ADDRESS or "dry-run@localhost", _sender_name())
+    try:
+        msg = build_message(job.email, draft.subject, draft.body, settings.resume_file,
+                            settings.GMAIL_ADDRESS or "dry-run@localhost", _sender_name())
+    except (ValueError, OSError) as exc:  # bad address/header, or the resume vanished
+        return _skip(job, f"could not build the email: {exc}"[:200])
     if mailer is None:  # DRY_RUN
         print(f"\n[DRY RUN] would send to {job.email}\nSubject: {draft.subject}\n{draft.body}\n"
               f"Attachment: {settings.resume_file.name} (application/pdf)\n")
@@ -289,6 +300,11 @@ def _send_one(session: Session, job: Job, mailer: Mailer | None) -> str:
     status.sent += 1
     log.info("Sent to %s", job.email)
     return "sent"
+
+
+def _skip(job: Job, reason: str) -> str:
+    status.skipped.append({"job_id": job.id, "email": job.email, "reason": reason})
+    return "skipped"
 
 
 def _sender_name() -> str:

@@ -96,7 +96,7 @@ export default function JobDetail({ id }) {
           Save
         </Button>
         <Button variant="success" busy={busy === "approve"}
-          disabled={!v2 || locked || job.status === "approved" && !dirty}
+          disabled={!v2 || locked || (job.status === "approved" && !dirty)}
           onClick={() => act("approve", async () => { if (dirty) await save(); await approveJob(id); },
             "Approved. It will be sent with the next 'Send approved'.")}>
           {dirty ? "Save & Approve" : "Approve"}
@@ -119,7 +119,7 @@ export default function JobDetail({ id }) {
             <>
               <div className="mb-2 text-sm text-gray-600">{post.author} {post.headline ? `· ${post.headline}` : ""}</div>
               <pre className="whitespace-pre-wrap font-sans text-sm">{post.text}</pre>
-              {post.post_url && (
+              {post.post_url?.startsWith("https://www.linkedin.com/") && (
                 <a href={post.post_url} target="_blank" rel="noreferrer" className="mt-2 block text-sm text-blue-600">
                   Open on LinkedIn ↗
                 </a>

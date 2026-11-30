@@ -1,11 +1,17 @@
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.db import create_db_and_tables
-from app.timing import TimingMiddleware
 from app.routes import applications, drafts, jobs, scrape, send, stats
+from app.security import ALLOWED_HOSTS, ALLOWED_ORIGINS, APP_HEADER, LocalOnlyMiddleware
+from app.timing import TimingMiddleware
+
+# Show our own log lines (LLM calls, sends, scrape progress) next to uvicorn's.
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
 
 @asynccontextmanager
@@ -16,13 +22,15 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Job Agent", lifespan=lifespan)
 
+# The LAST middleware added runs FIRST: CORS -> host check -> CSRF check -> timing -> route.
 app.add_middleware(TimingMiddleware)
+app.add_middleware(LocalOnlyMiddleware)
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=ALLOWED_ORIGINS,
+    allow_methods=["GET", "POST", "PUT", "PATCH"],
+    allow_headers=["Content-Type", APP_HEADER],
     expose_headers=["X-Process-Time-ms", "X-DB-Queries"],
 )
 

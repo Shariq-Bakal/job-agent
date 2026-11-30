@@ -61,7 +61,7 @@ def main():
     if not PERF_DB.exists():
         sys.exit("Run first: .venv/bin/python -m scripts.seed_perf")
     db.create_db_and_tables()  # same startup step as the real app (adds any new indexes)
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://localhost", headers={"X-Job-Agent": "1"})
     results = {name: measure(client, path) for name, path in endpoints(client).items()}
     print(f"\n{label}  ({RUNS} runs each, server time)")
     print(f"{'endpoint':45} {'avg ms':>8} {'median':>8} {'min ms':>8} {'queries':>8}")

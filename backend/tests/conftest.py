@@ -38,4 +38,5 @@ def session(engine):
 
 @pytest.fixture
 def client(engine):
-    return TestClient(app)
+    # Like the real frontend: Host localhost + the X-Job-Agent header.
+    return TestClient(app, base_url="http://localhost", headers={"X-Job-Agent": "1"})

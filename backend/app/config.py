@@ -2,6 +2,7 @@
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
@@ -46,26 +47,32 @@ class Settings(BaseSettings):
 
     # Sending safety
     DRY_RUN: bool = True
-    DAILY_LIMIT: int = 70
-    PER_DOMAIN_LIMIT: int = 2
-    MIN_DELAY_SECONDS: int = 45
-    MAX_DELAY_SECONDS: int = 120
+    DAILY_LIMIT: int = Field(default=70, ge=0, le=500)
+    PER_DOMAIN_LIMIT: int = Field(default=2, ge=1)
+    MIN_DELAY_SECONDS: int = Field(default=45, ge=0)
+    MAX_DELAY_SECONDS: int = Field(default=120, ge=0)
 
     # Filtering
     RESUME_PATH: str = str(DATA_DIR / "Shariq-Firdous-Resume.pdf")
     PROFILE_PATH: str = str(DATA_DIR / "my_profile.json")
-    MAX_YEARS_EXPERIENCE: int = 3
+    MAX_YEARS_EXPERIENCE: int = Field(default=3, ge=0, le=40)
     # Comma-separated, e.g. "Remote,Bangalore,Pune". Empty = allow everything.
     ALLOWED_LOCATIONS: str = ""
 
     # Scraping
     SCRAPE_SEARCHES: str = DEFAULT_SEARCHES
-    MAX_MINUTES_PER_SEARCH: float = 2
+    MAX_MINUTES_PER_SEARCH: float = Field(default=2, gt=0, le=30)
     BROWSER_PROFILE_DIR: str = str(DATA_DIR / "browser_profile")
 
     # Sending
     SENDER_NAME: str = ""
-    FOLLOW_UP_DAYS: int = 6
+    FOLLOW_UP_DAYS: int = Field(default=6, ge=1, le=60)
+
+    @model_validator(mode="after")
+    def _check_delays(self):
+        if self.MIN_DELAY_SECONDS > self.MAX_DELAY_SECONDS:
+            raise ValueError("MIN_DELAY_SECONDS must be <= MAX_DELAY_SECONDS in .env")
+        return self
 
     @property
     def allowed_locations(self) -> list[str]:

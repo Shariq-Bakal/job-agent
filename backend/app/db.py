@@ -1,5 +1,6 @@
 """Database engine and session dependency."""
 from collections.abc import Iterator
+from pathlib import Path
 
 from sqlalchemy import event, text
 from sqlmodel import Session, SQLModel, create_engine
@@ -38,6 +39,8 @@ def create_db_and_tables() -> None:
     # Import models so their tables are registered on SQLModel.metadata.
     from app import models  # noqa: F401
 
+    if engine.url.get_backend_name() == "sqlite" and engine.url.database not in (None, "", ":memory:"):
+        Path(engine.url.database).parent.mkdir(parents=True, exist_ok=True)
     SQLModel.metadata.create_all(engine)
     create_missing_indexes()
     drop_old_indexes()

@@ -1,62 +1,116 @@
 # Job Agent
 
-Finds hiring posts, drafts outreach emails with an LLM, and tracks applications.
+Finds hiring posts on LinkedIn, filters out the wrong ones with plain rules, writes a
+personal email for each job with two LLMs (Qwen writes, Grok reviews), lets **you** approve
+every email, sends them safely through Gmail with your PDF resume, and tracks replies and
+follow-ups.
 
-```
-job-agent/
-├── backend/      FastAPI + SQLModel API
-│   ├── app/
-│   │   ├── config.py     settings from .env
-│   │   ├── db.py         engine, table creation, get_session
-│   │   ├── models.py     RawPost, Job, EmailDraft, Application
-│   │   ├── main.py       app, CORS, /health
-│   │   └── routes/jobs.py
-│   └── tests/
-├── frontend/     (Phase 2+)
-└── LEARN.md      concepts explained
-```
+It replaces an older script set. See [OLD_SYSTEM_REVIEW.md](OLD_SYSTEM_REVIEW.md) for the 26
+problems it fixes, and [LEARN.md](LEARN.md) for an explanation of every part.
 
-## Setup
+## Run it in 3 commands
 
 ```bash
-cd backend
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env      # then fill in values
+./setup.sh                      # once: Python venv, packages, npm install, backend/.env
+./backend/run.sh                # terminal 1: API on http://127.0.0.1:8000
+cd frontend && npm run dev      # terminal 2: dashboard on http://localhost:3000
 ```
 
-## Run
+Port 8000 already taken? Run `PORT=8010 ./backend/run.sh` and put
+`NEXT_PUBLIC_API_URL=http://localhost:8010` in `frontend/.env.local`.
 
-```bash
-cd backend
-source .venv/bin/activate
-uvicorn app.main:app --reload
+The app starts even with empty API keys. A feature that needs a key shows a clear error
+naming the missing setting.
+
+## Before using it for real
+
+1. **Fill in `backend/.env`** (see `backend/.env.example`):
+   - `GROQ_API_KEY`, `QWEN_MODEL` from [console.groq.com](https://console.groq.com)
+   - `XAI_API_KEY`, `GROK_MODEL` from [console.x.ai](https://console.x.ai)
+   - `GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD`: a **new** Gmail app password (revoke the old one)
+2. **Put your resume** at `backend/data/Shariq-Firdous-Resume.pdf` and check
+   `backend/data/my_profile.json`. These are the only facts the AI may claim.
+3. **Scraping only:** install Chromium once and log in to LinkedIn by hand once:
+   ```bash
+   backend/.venv/bin/playwright install chromium
+   cd backend && .venv/bin/python -m app.scraper --login
+   ```
+4. Use it in DRY RUN mode first. When the emails look right, set `DRY_RUN=false` and restart
+   the backend.
+
+## How it works
+
+```
+ LinkedIn ──► scraper.py (Playwright, persistent login, gentle delays)
+                 │ RawPost
+                 ▼
+             filters.py (no AI): email? job seeker? TEN? senior? years? hiring? tech? location?
+                 │ Job: new | rejected(reason)
+                 ▼
+             agent.py: classify (Qwen) → write V1 (Qwen) → review → V2 (Grok, Qwen fallback)
+                       → code_checks (numbers must be in my_profile.json, no spam/placeholders)
+                 │ Job: drafted, EmailDraft v1 + v2
+                 ▼
+             YOU: read, edit, Approve in the dashboard            (human in the loop)
+                 │ Job: approved
+                 ▼
+             mailer.py: DRY_RUN · one SMTP login · 70/day · 2/company/day · 45–120 s random delay
+                 │ Application(sent, follow_up_on = +6 days)
+                 ▼
+             /tracker: follow-ups due, replied / interview / rejected / bounced
+
+ Frontend (Next.js, :3000) ──fetch + X-Job-Agent header──► FastAPI (:8000) ──► SQLite (backend/data/job_agent.db)
 ```
 
-- API: http://localhost:8000
-- Interactive docs: http://localhost:8000/docs
+| Folder | What's inside |
+|---|---|
+| `backend/app/` | `config`, `db`, `models`, `schemas`, `filters`, `scraper`, `llm`, `agent`, `mailer`, `security`, `timing`, `routes/` |
+| `backend/tests/` | 191 tests; LLMs, Gmail and LinkedIn are always mocked |
+| `backend/scripts/` | performance seeding and benchmarks (Part F) |
+| `frontend/` | Dashboard, Jobs, Job detail, Tracker |
 
-The SQLite file `backend/job_agent.db` is created on first start (unless `DATABASE_URL` points elsewhere).
+## `.env` settings
 
-## Test
-
-```bash
-cd backend
-source .venv/bin/activate
-pytest -q
-```
-
-## API (Phase 1)
-
-| Method | Path | Notes |
+| Setting | Default | Meaning |
 |---|---|---|
-| GET | `/health` | `{"ok": true}` |
-| GET | `/jobs?status=&page=1&limit=20` | newest first; returns `{items, total, page, limit}` |
-| GET | `/jobs/{id}` | `{job, raw_post, drafts}`; 404 if missing |
-| POST | `/jobs` | body `{email, role?, company?, post_text?}`; 201, or 409 if email exists |
-| PATCH | `/jobs/{id}` | body `{status?, notes?, reject_reason?}`; 404 if missing |
+| `DRY_RUN` | `true` | Print emails instead of sending. Nothing connects to Gmail. |
+| `DAILY_LIMIT` | `70` | Maximum emails per calendar day |
+| `PER_DOMAIN_LIMIT` | `2` | Maximum per company domain per day (gmail/yahoo/outlook/hotmail excluded) |
+| `MIN_DELAY_SECONDS` / `MAX_DELAY_SECONDS` | `45` / `120` | Random wait between emails |
+| `FOLLOW_UP_DAYS` | `6` | `follow_up_on` = sent date + this |
+| `MAX_YEARS_EXPERIENCE` | `3` | Jobs asking for more are rejected |
+| `ALLOWED_LOCATIONS` | empty | Comma list, e.g. `remote,bangalore`. Empty = anywhere |
+| `SCRAPE_SEARCHES` | 7 searches | Comma list of LinkedIn search terms |
+| `MAX_MINUTES_PER_SEARCH` | `2` | Per search; stops earlier after 30 s with nothing new |
+| `RESUME_PATH`, `PROFILE_PATH` | `data/...` | Relative to `backend/` |
+| `DATABASE_URL` | `backend/data/job_agent.db` | SQLite file |
 
-Job statuses: `new, rejected, drafted, approved, sent, replied, interview, bounced`.
+## Safety features
 
-`DRY_RUN` defaults to `true`: nothing will actually be emailed until you set it to `false`.
+- **DRY_RUN by default**, and a big yellow badge in the dashboard while it's on.
+- **Nothing is sent without your approval.** Only `POST /jobs/{id}/approve` can mark a job
+  approved, and only when a reviewed V2 exists.
+- **Limits:** daily limit, per-company limit, random delays, and never the same address twice
+  (checked in the database).
+- **Stops on danger:** a wrong Gmail password stops the run at once, 3 network errors in a
+  row stop it, and a refused address is marked bounced.
+- **Honesty checks:** every number in an email must exist in your profile, the reviewer
+  lists made-up claims, and post text is treated as untrusted input to the AI.
+- **Local only:** the API listens on 127.0.0.1. It rejects requests from other websites
+  (custom-header check plus Origin check) and checks the Host header (against DNS rebinding).
+- **Secrets** live only in `backend/.env`, which is git-ignored.
+
+## Tests and checks
+
+```bash
+cd backend && .venv/bin/python -m pytest -q   # 191 tests
+cd frontend && npm run lint && npm run build
+```
+
+## Screenshots
+
+_Placeholders: add your own after the first run._
+
+- Dashboard: `docs/screenshots/dashboard.png`
+- Job detail (post | V1 | review + V2): `docs/screenshots/job-detail.png`
+- Tracker: `docs/screenshots/tracker.png`

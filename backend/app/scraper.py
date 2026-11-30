@@ -322,6 +322,8 @@ def _friendly_error(exc: Exception) -> str:
     text = str(exc)
     if "Executable doesn't exist" in text or "playwright install" in text:
         return "Chromium is not installed. Run: .venv/bin/playwright install chromium"
+    if "ProcessSingleton" in text or "already in use" in text:
+        return "The browser profile is in use. Close the other scraper/--login browser window first."
     return f"{type(exc).__name__}: {text}"[:500]
 
 

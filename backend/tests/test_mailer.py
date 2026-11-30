@@ -281,3 +281,51 @@ def test_stats(client, session, cfg):
     assert s["jobs_by_status"]["new"] == 1 and s["jobs_by_status"]["approved"] == 1
     assert s["jobs_by_status"]["sent"] == 0 and s["total_jobs"] == 2
     assert s["dry_run"] is False and s["followups_due"] == 0
+
+
+def test_manual_application_status_cannot_be_dry_run(client, session, cfg):
+    job = approved_job(session, "a@acme.com", status=JobStatus.sent)
+    app_row = Application(job_id=job.id, email=job.email, subject="s", status=ApplicationStatus.sent)
+    session.add(app_row)
+    session.commit()
+    assert client.patch(f"/applications/{app_row.id}", json={"status": "dry_run"}).status_code == 422
+
+
+def test_settings_reject_min_delay_above_max():
+    from app.config import Settings
+    with pytest.raises(ValueError, match="MIN_DELAY_SECONDS"):
+        Settings(MIN_DELAY_SECONDS=200, MAX_DELAY_SECONDS=100)
+
+
+def test_subject_newline_cannot_inject_headers(tmp_path):
+    pdf = tmp_path / "cv.pdf"
+    pdf.write_bytes(b"%PDF")
+    msg = mailer.build_message("a@b.co", "Hello\r\nBcc: spy@evil.com", "Body", pdf, "me@gmail.com")
+    assert msg["Subject"] == "Hello Bcc: spy@evil.com"
+    assert msg["Bcc"] is None
+
+
+def test_job_unapproved_while_queue_runs_is_not_sent(session, cfg, engine):
+    first = approved_job(session, "a@acme.com")
+    second = approved_job(session, "b@beta.io")
+
+    def user_reruns_ai_during_delay(seconds):
+        with mailer.db.new_session() as other:  # like a second browser tab
+            job = other.get(Job, second.id)
+            job.status = JobStatus.drafted
+            other.add(job)
+            other.commit()
+    assert mailer.try_start()
+    mailer.run_queue(smtp_factory=factory(), wait=user_reruns_ai_during_delay)
+    assert mailer.status.sent == 1
+    assert mailer.status.skipped[0]["reason"] == "no longer approved (now drafted)"
+    assert first.id != second.id
+
+
+def test_delay_also_after_a_bounce(session, cfg, engine):
+    approved_job(session, "gone@acme.com")
+    approved_job(session, "ok@beta.io")
+    refused = smtplib.SMTPRecipientsRefused({"gone@acme.com": (550, b"no such user")})
+    waits = []
+    run(factory(fail={"gone@acme.com": refused}), waits=waits)
+    assert len(waits) == 1

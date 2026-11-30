@@ -91,3 +91,15 @@ def test_missing_model_gives_clear_error(monkeypatch):
     monkeypatch.setattr(llm.settings, "GROK_MODEL", "")
     with pytest.raises(llm.LLMConfigError, match="GROK_MODEL is empty"):
         llm.get_client("grok")
+
+
+def test_api_key_is_never_shown_in_errors(fake):
+    import httpx2
+    import openai
+    request = httpx2.Request("POST", "https://api.test")
+    leaky = openai.AuthenticationError("Incorrect API key provided: gsk_abcdef1234567890",
+                                       response=httpx2.Response(401, request=request), body=None)
+    fake([leaky])
+    with pytest.raises(llm.LLMError) as info:
+        llm.chat("qwen", "s", "u")
+    assert "gsk_abcdef" not in str(info.value) and "[hidden key]" in str(info.value)

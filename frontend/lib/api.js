@@ -5,11 +5,16 @@
 export const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 export async function api(path, { method = "GET", body } = {}) {
+  const headers = {};
+  if (body) headers["Content-Type"] = "application/json";
+  // The backend refuses changes without this header. Other websites can't add it
+  // (the browser would ask the backend first, and it only allows localhost:3000).
+  if (method !== "GET") headers["X-Job-Agent"] = "1";
   let response;
   try {
     response = await fetch(`${API_URL}${path}`, {
       method,
-      headers: body ? { "Content-Type": "application/json" } : undefined,
+      headers,
       body: body ? JSON.stringify(body) : undefined,
       cache: "no-store",
     });
