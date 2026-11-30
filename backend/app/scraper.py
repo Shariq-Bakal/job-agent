@@ -155,37 +155,55 @@ def save_posts(session: Session, posts: list[dict]) -> dict:
     - Same post seen before (text_hash)  -> skipped as duplicate
     - Email already has a Job            -> RawPost saved, no new Job
       (except: a REJECTED job is re-opened if this newer post passes)
+
+    Performance (Part F): a fixed number of queries per batch, not per post.
     """
     counts = {"posts_found": 0, "jobs_created": 0, "rejected": 0, "duplicates": 0}
-    for post in posts:
-        text = (post.get("text") or "").strip()
-        if not text:
-            continue
-        h = text_hash(text)
-        if session.exec(select(RawPost.id).where(RawPost.text_hash == h)).first():
-            counts["duplicates"] += 1
-            continue
+    new_posts = _new_posts(session, posts, counts)
 
-        raw = RawPost(author=post.get("author") or None, headline=post.get("headline") or None,
-                      text=text, post_url=post.get("post_url") or None, text_hash=h)
-        session.add(raw)
-        session.flush()  # gives raw.id
-        counts["posts_found"] += 1
+    # 1. Insert all new RawPosts together (one flush = batched INSERTs, gives ids).
+    raws = [RawPost(author=p.get("author") or None, headline=p.get("headline") or None,
+                    text=text, post_url=p.get("post_url") or None, text_hash=h)
+            for p, text, h in new_posts]
+    session.add_all(raws)
+    session.flush()
+    counts["posts_found"] = len(raws)
 
-        extra = f"{raw.author or ''} {raw.headline or ''}"
-        result = evaluate_post(text, settings, extra_text=extra)
-        outcome = _save_job(session, raw, result)
-        counts[outcome] += 1
-        session.commit()
+    # 2. Filter every post, then load ALL existing jobs for these emails in ONE query.
+    results = [evaluate_post(r.text, settings, extra_text=f"{r.author or ''} {r.headline or ''}")
+               for r in raws]
+    emails = {r.email for r in results if r.email}
+    jobs_by_email = {j.email: j for j in session.exec(select(Job).where(Job.email.in_(emails))).all()}
+
+    # 3. Create / update jobs in memory, then ONE commit (each commit waits for the disk).
+    for raw, result in zip(raws, results):
+        counts[_save_job(session, raw, result, jobs_by_email)] += 1
+    session.commit()
     return counts
 
 
-def _save_job(session: Session, raw: RawPost, result) -> str:
+def _new_posts(session: Session, posts: list[dict], counts: dict) -> list[tuple]:
+    """(post, text, hash) for posts not seen before. ONE query for all hashes."""
+    candidates, seen = [], set()
+    for post in posts:
+        text = (post.get("text") or "").strip()
+        h = text_hash(text) if text else None
+        if not text or h in seen:
+            counts["duplicates"] += bool(text)
+            continue
+        seen.add(h)
+        candidates.append((post, text, h))
+    known = set(session.exec(select(RawPost.text_hash).where(RawPost.text_hash.in_(seen))).all())
+    counts["duplicates"] += sum(1 for _, _, h in candidates if h in known)
+    return [c for c in candidates if c[2] not in known]
+
+
+def _save_job(session: Session, raw: RawPost, result, jobs_by_email: dict) -> str:
     """Create or update the Job for one post. Returns which counter to bump."""
     if result.email is None:
         return "rejected"  # no email -> nothing to apply to, keep only the RawPost
 
-    existing = session.exec(select(Job).where(Job.email == result.email)).first()
+    existing = jobs_by_email.get(result.email)
     if existing:
         if existing.status == JobStatus.rejected and result.passed:
             _fill_job(existing, raw, result)  # the recruiter posted a better-fitting job
@@ -195,6 +213,7 @@ def _save_job(session: Session, raw: RawPost, result) -> str:
     job = Job(email=result.email, email_domain=result.email.split("@", 1)[1])
     _fill_job(job, raw, result)
     session.add(job)
+    jobs_by_email[job.email] = job  # the same email twice in one batch -> one job
     return "jobs_created" if result.passed else "rejected"
 
 

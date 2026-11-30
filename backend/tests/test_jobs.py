@@ -57,3 +57,10 @@ def test_list_and_patch(client):
 
     assert client.patch("/jobs/9999", json={"status": "sent"}).status_code == 404
     assert client.patch(f"/jobs/{first['id']}", json={"status": "bogus"}).status_code == 422
+
+
+def test_timing_headers(client):
+    client.post("/jobs", json={"email": "t@x.com"})
+    r = client.get("/jobs")
+    assert float(r.headers["X-Process-Time-ms"]) > 0
+    assert r.headers["X-DB-Queries"] == "2"  # one COUNT + one page of rows

@@ -22,3 +22,5 @@ node_modules/
 backend/data/browser_profile/
 backend/data/*.pdf
 backend/data/my_profile.json
+*.db-wal
+*.db-shm

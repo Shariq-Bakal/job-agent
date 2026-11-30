@@ -4,6 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.db import create_db_and_tables
+from app.timing import TimingMiddleware
 from app.routes import applications, drafts, jobs, scrape, send, stats
 
 
@@ -15,12 +16,14 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Job Agent", lifespan=lifespan)
 
+app.add_middleware(TimingMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:3000"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Process-Time-ms", "X-DB-Queries"],
 )
 
 

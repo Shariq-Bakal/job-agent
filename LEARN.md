@@ -682,3 +682,101 @@ and `loading = result?.key !== key`. One less piece of state to keep in sync.
 5. *How do you show loading and error states consistently?* With shared `Loading` and
    `ErrorBox` components, one `busy` flag per page, and a Retry button that re-runs the
    fetch.
+
+---
+
+# Part F: performance, measured for real
+
+## Tools (all in the repo, so you can repeat everything)
+- `app/timing.py`: middleware that adds `X-Process-Time-ms` and `X-DB-Queries` to **every**
+  response. Queries are counted with an SQLAlchemy event (`before_cursor_execute`). A
+  request with many queries is an N+1 problem you can see in DevTools → Network.
+- `scripts/seed_perf.py` writes 50,000 fake jobs (and 50,000 posts, ~30,000 drafts and
+  ~7,500 applications) into a **separate** `data/perf.db`. It never touches your real database.
+- `scripts/benchmark.py` makes 2 warm-up calls and then **20 measured calls** per endpoint,
+  using the server time from the header. Results go to `scripts/benchmark_results.json`.
+- `scripts/benchmark_save.py` times `save_posts()` with 200 posts on a fresh copy of perf.db
+  (5 runs).
+- `scripts/explain.py` runs SQLite's `EXPLAIN QUERY PLAN` for the main queries.
+
+```bash
+cd backend
+.venv/bin/python -m scripts.seed_perf        # ~8 s
+.venv/bin/python -m scripts.benchmark mylabel
+.venv/bin/python -m scripts.explain
+```
+
+## How to read a query plan
+| Plan text | Meaning |
+|---|---|
+| `SEARCH t USING INDEX ix (col=?)` | Jumps straight to the matching rows. Good. |
+| `SCAN t` | Reads every row. Fine for small tables, bad for big ones. |
+| `USE TEMP B-TREE FOR ORDER BY` | Collects **all** matching rows, then sorts them, just to return 20. |
+| `COVERING INDEX` | The index alone has every needed column, so the table isn't read. |
+
+## What I found and fixed, one change at a time
+Machine: this laptop, SQLite 3.45, 50,000 jobs. Times are server-side averages of 20 runs.
+**Runs vary by about ±2 ms**, so only big, repeatable differences count.
+
+| # | Change | Why | Result |
+|---|---|---|---|
+| 0 | **Baseline** | | see table below |
+| 1 | Composite index `(status, created_at)` on `job` | Plan showed `SEARCH ix_job_status` + `USE TEMP B-TREE`: every drafted job was sorted to return 20 | `GET /jobs?status=drafted` **7.84 → 3.53 ms**. Plan: index only, no sort. |
+| 2 | `ANALYZE` (planner statistics) at startup | Hoped the planner would pick better indexes | **No plan changed**, +150 ms startup → **reverted** |
+| 3 | Index `(status, follow_up_on)` on `application` | For the follow-ups filter | **Slower**: `/applications` median ~12 → 18 ms (it still sorted every match) → **reverted** |
+| 4 | **Removed** the index on `application.status` | Only ~6 distinct values, and it made SQLite skip the `sent_at` index. Without it, SQLite walks `sent_at` newest-first and stops after 20 matches. | follow-ups list SQL **6.2 → 0.37 ms**, "sent today" **2.07 → 0.06 ms**; `/applications` **12.41 → ~8 avg / 5.4 median** |
+| 5 | `save_posts`: **one commit per batch** instead of per post | cProfile: 99.5% of the time was `sqlite3.commit` (~330 ms each, waiting for the disk) | 200 posts **41,004 → 1,003 ms** |
+| 6 | SQLite **WAL** + `synchronous=NORMAL` on every connection | Every write request paid the same disk wait | `PATCH /jobs/{id}` **126.9 → 3.5 ms**; 200 posts **1,003 → 493 ms** |
+| 7 | `save_posts`: **N+1 removed**. All hashes in one query, all emails in one query. | 2 SELECTs **per post** (400 for 200 posts) | **800 → 402 statements** (2 SELECTs + 1 INSERT per new row); 200 posts **493 → 184 ms** |
+
+### Before → after (same 50,000-job database)
+| Endpoint | Before (avg ms) | After (avg ms) | Queries | Note |
+|---|---|---|---|---|
+| `GET /jobs` (page 1) | 3.64 | 4.21 | 2 | already used `ix_job_created_at`; difference is noise |
+| `GET /jobs?status=drafted` | **7.84** | **3.53** | 2 | fix 1 |
+| `GET /jobs?page=2500` (deep page) | 5.43 | 6.41 | 2 | noise; OFFSET has to skip 50,000 index entries (see "next") |
+| `GET /jobs/{id}` | 2.75 | 3.36 | 3 | already 3 indexed lookups; noise |
+| `GET /stats` | 9.79 | 10.73 | 3 | noise; `GROUP BY status` must read every job once |
+| `GET /applications?due_followup=true` | **12.41** | **8.38** (median 5.44) | 2 | fix 4 |
+| `PATCH /jobs/{id}` (a write) | **126.94** | **3.50** | 3 | fix 6 |
+| `save_posts` (200 posts) | **41,004** | **184** | 800 → 402 | fixes 5, 6, 7 |
+| `GET /health` (floor: no DB work) | | 0.94 | 0 | framework + middleware overhead |
+
+### What I deliberately did NOT change
+- **One INSERT per new row in `save_posts`.** SQLAlchemy needs each new id back, and SQLite
+  doesn't guarantee the order of `RETURNING` rows, so the ORM inserts rows one by one. Bulk
+  Core inserts would be faster, but they make the code much harder to read. 184 ms per batch
+  is nothing next to the 20–60 s pause between searches.
+- **Per-job queries in the send queue** (about 5 per email). That loop waits 45–120 s
+  between emails, so query time doesn't matter there.
+- **OFFSET pagination.** At 50,000 rows the deepest page costs ~6 ms. "Keyset" pagination
+  (`WHERE created_at < :last_seen`) would make every page equally fast, but it changes the API.
+
+## Lessons
+1. **Measure first.** Two of my "obvious" fixes (#2, #3) did nothing or made things slower.
+   Without numbers I would have kept them.
+2. **An index can hurt.** An index on a column with few distinct values (status) made SQLite
+   pick a worse plan.
+3. **For SQLite writes, commits cost far more than queries.** 160 queries took 0.06 s, while
+   40 commits took 13 s. Group writes into one transaction.
+4. **N+1** = one query to get N things, then one more query *per thing*. The fix is to load
+   everything you need with `WHERE x IN (...)` up front. The test
+   `test_save_posts_lookups_do_not_grow_with_batch_size` makes sure it stays fixed.
+5. **Copying a WAL database:** use SQLite's backup API, not a file copy. Recent changes live
+   in the `-wal` file. (My first benchmark copy crashed with "database disk image is
+   malformed" because a stale `-wal` file sat next to the copy.)
+
+## Interview questions
+1. *How did you find the slow query?* Timing middleware for "which endpoint", then
+   `EXPLAIN QUERY PLAN` for "why" (`TEMP B-TREE` = sorting everything). For the write path,
+   cProfile showed 99.5% of the time in `commit`.
+2. *What is a composite index and when does column order matter?* An index on several
+   columns, sorted by the first, then the second. `(status, created_at)` serves
+   `WHERE status=? ORDER BY created_at` perfectly. `(created_at, status)` wouldn't.
+3. *What does WAL mode do?* New writes are appended to a separate log file and merged into
+   the database later. Readers don't block the writer, and commits don't have to rewrite pages
+   in place.
+4. *What did `synchronous=NORMAL` trade away?* After a power cut, the last few committed
+   transactions might be lost. The database can't be corrupted. That's fine for this app.
+5. *How do you prevent an N+1 regression?* With a test that counts SELECTs for 5 and 50 items
+   and asserts they're equal.

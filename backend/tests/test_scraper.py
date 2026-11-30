@@ -170,3 +170,33 @@ def test_scrape_route_starts_and_409_when_running(client, monkeypatch):
     assert client.post("/scrape").status_code == 409
     assert client.get("/scrape/status").json()["running"] is True
     scraper.status.running = False
+
+
+def test_same_post_and_same_email_twice_in_one_batch(session):
+    other = dict(GOOD, text="Also hiring Node.js devs, 1-2 years. Send your CV to hr@acme.com")
+    counts = scraper.save_posts(session, [GOOD, dict(GOOD), other])
+    assert counts == {"posts_found": 2, "jobs_created": 1, "rejected": 0, "duplicates": 2}
+    assert len(session.exec(select(Job)).all()) == 1
+
+
+def test_save_posts_lookups_do_not_grow_with_batch_size(session, engine):
+    """No N+1: the number of SELECTs is the same for 5 or 50 posts.
+    (INSERTs are one per new row, which is expected.)"""
+    from sqlalchemy import event
+
+    selects = []
+
+    def record(conn, cursor, statement, *args):
+        if statement.lstrip().upper().startswith("SELECT"):
+            selects.append(statement)
+    event.listen(engine, "before_cursor_execute", record)
+
+    def posts(n, tag):
+        return [dict(GOOD, text=f"{tag} {i}: we are hiring React devs 1-2 years, mail hr{tag}{i}@x{i}.com")
+                for i in range(n)]
+    scraper.save_posts(session, posts(5, "a"))
+    small = len(selects)
+    selects.clear()
+    scraper.save_posts(session, posts(50, "b"))
+    event.remove(engine, "before_cursor_execute", record)
+    assert len(selects) == small == 2  # one for hashes, one for emails
