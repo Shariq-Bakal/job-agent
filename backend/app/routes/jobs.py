@@ -1,0 +1,140 @@
+import hashlib
+from datetime import datetime
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, EmailStr
+from sqlalchemy.exc import IntegrityError
+from sqlmodel import Session, func, select
+
+from app.db import get_session
+from app.models import EmailDraft, Job, JobStatus, RawPost
+
+router = APIRouter(prefix="/jobs", tags=["jobs"])
+
+
+# ---------- request / response shapes ----------
+
+class JobCreate(BaseModel):
+    email: EmailStr
+    role: str | None = None
+    company: str | None = None
+    post_text: str | None = None
+
+
+class JobUpdate(BaseModel):
+    status: JobStatus | None = None
+    notes: str | None = None
+    reject_reason: str | None = None
+
+
+class JobList(BaseModel):
+    items: list[Job]
+    total: int
+    page: int
+    limit: int
+
+
+class JobDetail(BaseModel):
+    job: Job
+    raw_post: RawPost | None
+    drafts: list[EmailDraft]
+
+
+# ---------- helpers ----------
+
+def text_hash(text: str) -> str:
+    normalized = " ".join(text.split()).lower()
+    return hashlib.sha256(normalized.encode()).hexdigest()
+
+
+def get_job_or_404(session: Session, job_id: int) -> Job:
+    job = session.get(Job, job_id)
+    if job is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"Job {job_id} not found")
+    return job
+
+
+def email_conflict(email: str) -> HTTPException:
+    return HTTPException(status.HTTP_409_CONFLICT, detail=f"A job with email {email} already exists")
+
+
+# ---------- routes ----------
+
+@router.get("", response_model=JobList)
+def list_jobs(
+    status_: JobStatus | None = Query(default=None, alias="status"),
+    page: int = Query(default=1, ge=1),
+    limit: int = Query(default=20, ge=1, le=100),
+    session: Session = Depends(get_session),
+):
+    query = select(Job)
+    count_query = select(func.count()).select_from(Job)
+    if status_ is not None:
+        query = query.where(Job.status == status_)
+        count_query = count_query.where(Job.status == status_)
+
+    total = session.exec(count_query).one()
+    items = session.exec(
+        query.order_by(Job.created_at.desc(), Job.id.desc())
+        .offset((page - 1) * limit)
+        .limit(limit)
+    ).all()
+    return JobList(items=items, total=total, page=page, limit=limit)
+
+
+@router.get("/{job_id}", response_model=JobDetail)
+def get_job(job_id: int, session: Session = Depends(get_session)):
+    job = get_job_or_404(session, job_id)
+    raw_post = session.get(RawPost, job.raw_post_id) if job.raw_post_id else None
+    drafts = session.exec(
+        select(EmailDraft).where(EmailDraft.job_id == job.id).order_by(EmailDraft.version)
+    ).all()
+    return JobDetail(job=job, raw_post=raw_post, drafts=drafts)
+
+
+@router.post("", response_model=Job, status_code=status.HTTP_201_CREATED)
+def create_job(data: JobCreate, session: Session = Depends(get_session)):
+    email = data.email.strip().lower()
+    if session.exec(select(Job).where(Job.email == email)).first():
+        raise email_conflict(email)
+
+    raw_post_id = None
+    if data.post_text and data.post_text.strip():
+        h = text_hash(data.post_text)
+        raw_post = session.exec(select(RawPost).where(RawPost.text_hash == h)).first()
+        if raw_post is None:
+            raw_post = RawPost(text=data.post_text, text_hash=h)
+            session.add(raw_post)
+            session.flush()  # assigns raw_post.id without committing yet
+        raw_post_id = raw_post.id
+
+    job = Job(
+        email=email,
+        email_domain=email.split("@", 1)[1],
+        role=data.role,
+        company=data.company,
+        raw_post_id=raw_post_id,
+    )
+    session.add(job)
+    try:
+        session.commit()
+    except IntegrityError:
+        # Another request inserted the same email between our check and commit.
+        session.rollback()
+        raise email_conflict(email)
+    session.refresh(job)
+    return job
+
+
+@router.patch("/{job_id}", response_model=Job)
+def update_job(job_id: int, data: JobUpdate, session: Session = Depends(get_session)):
+    job = get_job_or_404(session, job_id)
+    changes = data.model_dump(exclude_unset=True)
+    if not changes:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="Nothing to update")
+    for field, value in changes.items():
+        setattr(job, field, value)
+    session.add(job)
+    session.commit()
+    session.refresh(job)
+    return job

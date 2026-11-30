@@ -1,0 +1,59 @@
+def test_health(client):
+    r = client.get("/health")
+    assert r.status_code == 200
+    assert r.json() == {"ok": True}
+
+
+def test_create_job(client):
+    r = client.post(
+        "/jobs",
+        json={
+            "email": "Recruiter@Acme.com",
+            "role": "Backend Engineer",
+            "company": "Acme",
+            "post_text": "We're hiring a Python backend engineer, 1-3 years.",
+        },
+    )
+    assert r.status_code == 201, r.text
+    job = r.json()
+    assert job["email"] == "recruiter@acme.com"  # lowercased
+    assert job["email_domain"] == "acme.com"
+    assert job["status"] == "new"
+    assert job["raw_post_id"] is not None
+
+    detail = client.get(f"/jobs/{job['id']}").json()
+    assert detail["job"]["id"] == job["id"]
+    assert detail["raw_post"]["text"].startswith("We're hiring")
+    assert detail["drafts"] == []
+
+
+def test_duplicate_email_returns_409(client):
+    assert client.post("/jobs", json={"email": "hr@acme.com"}).status_code == 201
+    r = client.post("/jobs", json={"email": "HR@acme.com"})  # same, different case
+    assert r.status_code == 409
+    assert "already exists" in r.json()["detail"]
+
+
+def test_get_missing_job_returns_404(client):
+    r = client.get("/jobs/9999")
+    assert r.status_code == 404
+    assert r.json()["detail"] == "Job 9999 not found"
+
+
+def test_list_and_patch(client):
+    first = client.post("/jobs", json={"email": "a@x.com"}).json()
+    client.post("/jobs", json={"email": "b@y.com"})
+
+    listing = client.get("/jobs").json()
+    assert listing["total"] == 2
+    assert listing["items"][0]["email"] == "b@y.com"  # newest first
+
+    r = client.patch(f"/jobs/{first['id']}", json={"status": "rejected", "notes": "too senior"})
+    assert r.status_code == 200
+    assert r.json()["status"] == "rejected"
+
+    rejected = client.get("/jobs?status=rejected").json()
+    assert [j["email"] for j in rejected["items"]] == ["a@x.com"]
+
+    assert client.patch("/jobs/9999", json={"status": "sent"}).status_code == 404
+    assert client.patch(f"/jobs/{first['id']}", json={"status": "bogus"}).status_code == 422

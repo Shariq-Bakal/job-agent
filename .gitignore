@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# Secrets & local data
+.env
+*.db
+*.sqlite3
+
+# Frontend (later)
+node_modules/
+.next/
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+
+# Browser profile (LinkedIn login cookies) and personal files
+backend/data/browser_profile/
+backend/data/*.pdf
+backend/data/my_profile.json
