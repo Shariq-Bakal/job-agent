@@ -1,51 +1,16 @@
-import hashlib
-from datetime import datetime
-
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, EmailStr
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, func, select
 
 from app.db import get_session
+from app.filters import normalize_email, text_hash
 from app.models import EmailDraft, Job, JobStatus, RawPost
+from app.schemas import JobCreate, JobDetail, JobList, JobUpdate
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
 
 
-# ---------- request / response shapes ----------
-
-class JobCreate(BaseModel):
-    email: EmailStr
-    role: str | None = None
-    company: str | None = None
-    post_text: str | None = None
-
-
-class JobUpdate(BaseModel):
-    status: JobStatus | None = None
-    notes: str | None = None
-    reject_reason: str | None = None
-
-
-class JobList(BaseModel):
-    items: list[Job]
-    total: int
-    page: int
-    limit: int
-
-
-class JobDetail(BaseModel):
-    job: Job
-    raw_post: RawPost | None
-    drafts: list[EmailDraft]
-
-
 # ---------- helpers ----------
-
-def text_hash(text: str) -> str:
-    normalized = " ".join(text.split()).lower()
-    return hashlib.sha256(normalized.encode()).hexdigest()
-
 
 def get_job_or_404(session: Session, job_id: int) -> Job:
     job = session.get(Job, job_id)
@@ -94,7 +59,7 @@ def get_job(job_id: int, session: Session = Depends(get_session)):
 
 @router.post("", response_model=Job, status_code=status.HTTP_201_CREATED)
 def create_job(data: JobCreate, session: Session = Depends(get_session)):
-    email = data.email.strip().lower()
+    email = normalize_email(data.email)
     if session.exec(select(Job).where(Job.email == email)).first():
         raise email_conflict(email)
 

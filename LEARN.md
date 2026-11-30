@@ -150,3 +150,89 @@ Why bother:
 `StaticPool` is a small detail: normally each new connection to `sqlite://` gets its *own*
 brand-new empty database. `StaticPool` makes everything share one connection, so the
 tables created in the fixture are the same ones the routes see.
+
+---
+
+# Part A: `filters.py`, rule-based cleaning (no AI)
+
+## New files
+- `backend/app/filters.py`: small **pure functions** that decide whether a post is a real job
+  for me, using regexes only. They fix bugs #1–#5 and #19–#21 in `OLD_SYSTEM_REVIEW.md`.
+- `backend/app/schemas.py`: request and response shapes for the API (moved out of
+  `routes/jobs.py`). Tables stay in `models.py`; API "contracts" live here.
+- `backend/tests/test_filters.py`: 80 test cases built from real bugs in the old project.
+
+## Data flow
+```
+post text ──► evaluate_post(text, settings)
+               1. extract_emails       → none?        reject "no valid email"
+               2. is_job_seeker_post   → seeker?      reject "job seeker post"
+               3. is_ten_post          → TEN?         reject "TEN post"
+               4. find_reject_word     → senior/...?  reject "reject word: senior"
+               5. min_years_required   → > 3?         reject "needs 5+ years"
+               6. has_hiring_signal    → none?        reject "no hiring signal"
+               7. detect_technologies  → none?        reject "no matching technology"
+               8. matches_location     → no?          reject "location not allowed"
+            ──► FilterResult(passed, reason, email, technologies, min_years)
+```
+
+## What is a pure function, and why is it easy to test?
+A pure function (1) returns the same output for the same input, and (2) does nothing else.
+It doesn't touch the database, files, network or clock. `find_reject_word("Sr. React Dev")`
+is always `"sr."`. To test it you call it and compare the result. You need no mocks, no setup
+and no clean-up, so 80 tests run in a fraction of a second. In React terms it's like a
+component that only renders from props, with no `useEffect`.
+
+## Regex word boundaries (`\b`), with a JS comparison
+`\b` means "the edge of a word": between a letter or digit and a non-letter. The syntax is
+the same in JS and Python:
+
+```js
+/react/i.test("Great reaction")      // true  ← the old bug (it was `"react" in text`)
+/\breact\b/i.test("Great reaction")  // false ← "react" is followed by "i", not an edge
+```
+```python
+re.search(r"\breact\b", "Great reaction", re.IGNORECASE)  # None
+```
+- In Python, write regexes as **raw strings** `r"..."`. Otherwise `"\b"` is a backspace
+  character. JS regex literals `/.../` don't have this problem.
+- `\b` misbehaves with words that start or end in a symbol, like `.net` or `node.js`. So
+  `_word_pattern` uses `(?<![\w])word(?![\w])`: "no letter or digit right before, and none
+  right after".
+- **Case matters on purpose in `is_ten_post`.** The old code used `re.IGNORECASE`, so "ten
+  openings" was blocked. Now `\bTEN\b` is case-sensitive, and only the full name "The
+  Entrepreneurship Network" ignores case.
+
+## Why the check order matters
+1. **Correct reasons.** "I am looking for a Senior React role" is a job seeker. If the
+   reject-word check ran first, the reason would say "senior", which hides the real problem.
+2. **Cheap and decisive checks first.** No email means nothing else matters, so it's first.
+3. **Debugging.** Each job stores exactly one `reject_reason`. In the dashboard you can then
+   see which rule is rejecting most posts and tune it.
+
+## The 3 most important pieces of code
+1. **`min_years_required`**
+   ```python
+   numbers = [int(n) for n in RANGE_RE.findall(text)]                       # "3-5 years" → 3
+   numbers += [int(n) for n in SINGLE_RE.findall(RANGE_RE.sub(" ", text))]  # "5+ yrs" → 5
+   ```
+   - Ranges are read first, then **removed** (`RANGE_RE.sub`), so "3-5 years" isn't also
+     read as "5 years". The old code returned 5 here.
+   - `(?!\s*(?:ago|old))` ignores "founded 10 years ago".
+   - If a post lists several roles, the smallest number wins. The AI looks again later.
+2. **`find_reject_word`** first removes emails and URLs (so `jobs@company.net` isn't .NET)
+   and harmless phrases like "hiring manager". Then it tries each reject pattern.
+3. **`evaluate_post`** has an inner helper `reject(reason)`. Every failed check is one
+   readable line: `if not techs: return reject("no matching technology")`.
+
+## Interview questions
+1. *Why use rules before AI?* They're free, instant, predictable and testable. The AI only
+   sees posts that already passed, which saves money and API rate limits.
+2. *Why is `\b` not enough for `.net`?* `\b` needs a letter or digit on one side. The `.` in
+   `.net` isn't one, so I use lookarounds `(?<![\w.])`.
+3. *How do you avoid false positives?* Whole-word matching, removing emails and URLs before
+   matching, and a whitelist of harmless phrases ("hiring manager").
+4. *What is a dataclass?* A class whose `__init__` is written for you from its typed fields.
+   It's like a JS object with a fixed shape. `FilterResult` is one.
+5. *What is `@pytest.mark.parametrize`?* It runs one test function once per input row, like
+   `test.each` in Jest.
