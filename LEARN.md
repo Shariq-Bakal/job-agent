@@ -575,3 +575,110 @@ you set `DRY_RUN=false` the same jobs are really sent once.
    survives restarts and also counts emails sent in earlier runs the same day.
 5. *Why a JOIN in `/applications`?* It gets role and company for every row in **one** query,
    instead of one query per application (the N+1 problem, see Part F).
+
+---
+
+# Part E: the Next.js dashboard (`frontend/`)
+
+## New files
+- `lib/api.js` has one `api(path, {method, body})` wrapper (base URL, JSON, readable errors)
+  and a one-line helper per endpoint.
+- `app/layout.js` is the shell around every page (nav bar). `app/page.js` is the dashboard.
+- `app/jobs/page.js` is the table with tabs. `app/jobs/[id]/page.js` is the detail page,
+  and `app/tracker/page.js` is the applications page.
+- `components/` holds small pieces:
+  - `StatusBadge`, `StatCard`, `JobTable`, `DraftPanel` (V1 view + review + editable V2)
+  - `Button` (disabled while busy), `Pagination`
+  - `Feedback` (`Loading`, `ErrorBox`, `DryRunBadge`)
+  - `JobDetail` and `JobDetailRoute`
+
+## Data flow
+```
+Browser (localhost:3000)                      FastAPI (localhost:8000)
+  Dashboard ── every 3 s while running ──►  GET /stats, /scrape/status, /drafts/batch/status, /send/status
+  "Start scraping"  ───────────────────────►  POST /scrape            (background task)
+  "Draft 10"        ───────────────────────►  POST /drafts/batch      (background task)
+  /jobs/42  "Save & Approve"  ─────────────►  PUT /drafts/7  then  POST /jobs/42/approve
+  "Send approved"   ───────────────────────►  POST /send/queue        (background task)
+  /tracker  status dropdown ───────────────►  PATCH /applications/5
+```
+
+## App Router: folders are routes
+| File | URL |
+|---|---|
+| `app/page.js` | `/` |
+| `app/jobs/page.js` | `/jobs` |
+| `app/jobs/[id]/page.js` | `/jobs/42`, `/jobs/7`, … |
+| `app/tracker/page.js` | `/tracker` |
+
+There is no router config file like React Router's `<Route path=…>`: the folder structure
+*is* the config. `layout.js` wraps all pages, like a parent `<Outlet/>` layout.
+
+## `[id]` dynamic routes
+`[id]` in square brackets means "any value here". The client component reads it with
+`useParams()` → `{ id: "42" }`, the same idea as `useParams()` in React Router.
+**Next.js 16 note:** the build pre-renders a static "shell" of every page. The id is only
+known in the browser, so the part that reads it must be inside `<Suspense fallback=…>`
+(see `app/jobs/[id]/page.js`). Without it, `npm run build` fails with "uncached data
+accessed outside of <Suspense>".
+
+## Server vs client components
+- **Server components** (the default) run on the server and send HTML. They can't use
+  `useState`, `useEffect` or `onClick`. `layout.js` and `app/jobs/[id]/page.js` are server
+  components.
+- **Client components** start with `"use client"` and work like normal React in the browser.
+  Every page here that has buttons, state or polling is a client component.
+
+Rule of thumb: start as a server component, and add `"use client"` when you need
+interactivity.
+
+## Why polling for scrape status
+A scrape runs for 15+ minutes on the server, so the dashboard asks `GET /scrape/status`
+every 3 seconds, but **only while something is running**:
+```js
+useEffect(() => {
+  if (!anythingRunning) return;
+  const timer = setInterval(refresh, 3000);
+  return () => clearInterval(timer);     // cleanup when the run ends or the page closes
+}, [anythingRunning, refresh]);
+```
+WebSockets or Server-Sent Events would push updates instead, but they mean more code on both
+sides. For one user and a 3-second refresh, polling is simple and good enough.
+
+## How the frontend talks to FastAPI (CORS)
+The page is served from `localhost:3000` but calls `localhost:8000`, a different
+**origin** (the port counts). Browsers block such requests unless the server says they're
+allowed. `main.py` adds `CORSMiddleware(allow_origins=["http://localhost:3000"])`, so
+FastAPI answers the browser's `OPTIONS` "preflight" with
+`Access-Control-Allow-Origin: http://localhost:3000`. It's the same as `app.use(cors({ origin }))`
+in Express. Only that one origin is allowed, not `*`.
+
+## React 19 lint rule: no setState directly in an effect
+The new `react-hooks/set-state-in-effect` rule rejects `useEffect(() => { setLoading(true); … })`.
+State is only set inside the promise callbacks (`.then(d => setData(d))`). The "loading"
+flag is **derived**: each response is stored with the `key` (tab, page) it was fetched for,
+and `loading = result?.key !== key`. One less piece of state to keep in sync.
+
+## The 3 most important pieces of code
+1. **`lib/api.js` error handling** turns FastAPI's `{"detail": "..."}` (or a list of
+   validation errors) into `throw new Error(message)`. Every page shows that message in an
+   `ErrorBox`, so a missing API key shows "GROQ_API_KEY is empty…", not "500".
+2. **The `cancelled` flag in `jobs/page.js`**: if you click tabs quickly, an older, slower
+   response could overwrite a newer one. The cleanup function sets `cancelled = true` so stale
+   responses are ignored.
+3. **"Save & Approve"** in `JobDetail.js`: if you edited V2, it saves first and then approves,
+   so you can't approve an older version of the text by accident.
+
+## Interview questions
+1. *Why disable buttons while a request runs?* It prevents double-clicks from sending two
+   requests. The backend also returns 409 for a second scrape or send run.
+2. *What does `NEXT_PUBLIC_` mean?* Only env vars with that prefix are put into the
+   browser bundle. Secrets must never use it; all secrets stay in the backend.
+3. *Why not fetch in a server component?* The data changes every few seconds and depends on
+   button clicks. Client fetching with polling fits better, and it keeps the backend URL in
+   one place.
+4. *What is a preflight request?* An automatic `OPTIONS` request the browser sends before a
+   cross-origin `POST`/`PUT`/`PATCH` with JSON, to ask whether it's allowed.
+5. *How do you show loading and error states consistently?* With shared `Loading` and
+   `ErrorBox` components, one `busy` flag per page, and a Retry button that re-runs the
+   fetch.

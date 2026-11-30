@@ -1,0 +1,55 @@
+// One small fetch wrapper for the FastAPI backend.
+// Like axios, but tiny: it adds the base URL, sends/reads JSON,
+// and throws an Error with a readable message on non-2xx responses.
+
+export const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+
+export async function api(path, { method = "GET", body } = {}) {
+  let response;
+  try {
+    response = await fetch(`${API_URL}${path}`, {
+      method,
+      headers: body ? { "Content-Type": "application/json" } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+      cache: "no-store",
+    });
+  } catch {
+    throw new Error(`Cannot reach the backend at ${API_URL}. Is it running?`);
+  }
+  const data = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new Error(errorMessage(data, response.status));
+  }
+  return data;
+}
+
+// FastAPI errors look like {"detail": "..."} or {"detail": [{msg, loc}, ...]} (validation).
+function errorMessage(data, status) {
+  const detail = data?.detail;
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) return detail.map((d) => `${d.loc?.slice(-1)[0]}: ${d.msg}`).join(", ");
+  return `Request failed (HTTP ${status})`;
+}
+
+// ---------- endpoints (one line each, so pages read clearly) ----------
+export const getStats = () => api("/stats");
+export const getJobs = (status, page, limit = 20) =>
+  api(`/jobs?page=${page}&limit=${limit}${status ? `&status=${status}` : ""}`);
+export const getJob = (id) => api(`/jobs/${id}`);
+export const updateJob = (id, changes) => api(`/jobs/${id}`, { method: "PATCH", body: changes });
+export const draftJob = (id) => api(`/jobs/${id}/draft`, { method: "POST" });
+export const approveJob = (id) => api(`/jobs/${id}/approve`, { method: "POST" });
+export const editDraft = (id, subject, body) => api(`/drafts/${id}`, { method: "PUT", body: { subject, body } });
+
+export const startScrape = () => api("/scrape", { method: "POST" });
+export const getScrapeStatus = () => api("/scrape/status");
+export const startDraftBatch = (limit = 10) => api("/drafts/batch", { method: "POST", body: { limit } });
+export const getDraftBatchStatus = () => api("/drafts/batch/status");
+export const startSending = () => api("/send/queue", { method: "POST" });
+export const getSendStatus = () => api("/send/status");
+export const stopSending = () => api("/send/stop", { method: "POST" });
+
+export const getApplications = (dueFollowup, page, limit = 20) =>
+  api(`/applications?page=${page}&limit=${limit}${dueFollowup ? "&due_followup=true" : ""}`);
+export const updateApplication = (id, changes) =>
+  api(`/applications/${id}`, { method: "PATCH", body: changes });
