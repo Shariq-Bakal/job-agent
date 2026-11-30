@@ -30,11 +30,15 @@ naming the missing setting.
    - `GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD`: a **new** Gmail app password (revoke the old one)
 2. **Put your resume** at `backend/data/Shariq-Firdous-Resume.pdf` and check
    `backend/data/my_profile.json`. These are the only facts the AI may claim.
-3. **Scraping only:** install Chromium once and log in to LinkedIn by hand once:
+3. **Scraping only:** by default (`BROWSER_MODE=chrome_profile`) the scraper uses your
+   installed Google Chrome with `backend/data/chrome_profile`, a copy of the old project's
+   logged-in profile. Check it with:
    ```bash
-   backend/.venv/bin/playwright install chromium
-   cd backend && .venv/bin/python -m app.scraper --login
+   cd backend && .venv/bin/python -m app.scraper --check-login   # prints "Logged in" / "Not logged in"
    ```
+   If it says "Not logged in", run `.venv/bin/python -m app.scraper --login` once and log in
+   in the window that opens. Without Google Chrome, set `BROWSER_MODE=chromium`, run
+   `backend/.venv/bin/playwright install chromium`, then `--login`.
 4. Use it in DRY RUN mode first. When the emails look right, set `DRY_RUN=false` and restart
    the backend.
 
@@ -65,7 +69,7 @@ naming the missing setting.
 | Folder | What's inside |
 |---|---|
 | `backend/app/` | `config`, `db`, `models`, `schemas`, `filters`, `scraper`, `llm`, `agent`, `mailer`, `security`, `timing`, `routes/` |
-| `backend/tests/` | 191 tests; LLMs, Gmail and LinkedIn are always mocked |
+| `backend/tests/` | 200 tests; LLMs, Gmail and LinkedIn are always mocked |
 | `backend/scripts/` | performance seeding and benchmarks (Part F) |
 | `frontend/` | Dashboard, Jobs, Job detail, Tracker |
 
@@ -81,6 +85,7 @@ naming the missing setting.
 | `MAX_YEARS_EXPERIENCE` | `3` | Jobs asking for more are rejected |
 | `ALLOWED_LOCATIONS` | empty | Comma list, e.g. `remote,bangalore`. Empty = anywhere |
 | `SCRAPE_SEARCHES` | 7 searches | Comma list of LinkedIn search terms |
+| `BROWSER_MODE` | `chrome_profile` | `chrome_profile` = installed Google Chrome + `data/chrome_profile`; `chromium` = Playwright Chromium + `data/browser_profile` |
 | `MAX_MINUTES_PER_SEARCH` | `2` | Per search; stops earlier after 30 s with nothing new |
 | `RESUME_PATH`, `PROFILE_PATH` | `data/...` | Relative to `backend/` |
 | `DATABASE_URL` | `backend/data/job_agent.db` | SQLite file |
@@ -103,7 +108,7 @@ naming the missing setting.
 ## Tests and checks
 
 ```bash
-cd backend && .venv/bin/python -m pytest -q   # 191 tests
+cd backend && .venv/bin/python -m pytest -q   # 200 tests
 cd frontend && npm run lint && npm run build
 ```
 

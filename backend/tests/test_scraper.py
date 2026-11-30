@@ -68,6 +68,8 @@ def test_search_url_has_24h_and_newest_first():
 @pytest.mark.parametrize("url, out", [
     ("https://www.linkedin.com/login?x", True), ("https://www.linkedin.com/checkpoint/challenge", True),
     ("https://www.linkedin.com/authwall", True), ("https://www.linkedin.com/feed/", False),
+    ("https://www.linkedin.com/", True),  # guest homepage
+    ("https://www.linkedin.com/search/results/content/?keywords=x", False),
 ])
 def test_is_logged_out(url, out):
     assert scraper.is_logged_out(url) is out
@@ -200,3 +202,70 @@ def test_save_posts_lookups_do_not_grow_with_batch_size(session, engine):
     scraper.save_posts(session, posts(50, "b"))
     event.remove(engine, "before_cursor_execute", record)
     assert len(selects) == small == 2  # one for hashes, one for emails
+
+
+# ---------- browser modes + --check-login (Playwright mocked) ----------
+
+def fake_pw():
+    pw = MagicMock()
+    pw.__enter__.return_value = pw
+    return pw
+
+
+def test_chrome_profile_mode_uses_installed_chrome_with_old_args(monkeypatch, tmp_path):
+    monkeypatch.setattr(scraper.settings, "BROWSER_MODE", "chrome_profile")
+    monkeypatch.setattr(scraper.settings, "CHROME_PROFILE_DIR", str(tmp_path / "chrome_profile"))
+    monkeypatch.setattr(scraper, "chrome_installed", lambda: True)
+    pw = fake_pw()
+    scraper.open_browser(pw)
+    kwargs = pw.chromium.launch_persistent_context.call_args.kwargs
+    assert kwargs["channel"] == "chrome"
+    assert kwargs["user_data_dir"] == str(tmp_path / "chrome_profile")
+    assert kwargs["args"] == scraper.OLD_LAUNCH_ARGS
+    assert kwargs["viewport"] == {"width": 1366, "height": 768}
+    assert kwargs["headless"] is False
+
+
+def test_chrome_profile_never_points_at_the_old_project(monkeypatch):
+    monkeypatch.setattr(scraper.settings, "BROWSER_MODE", "chrome_profile")
+    assert "linkedinmails" not in str(scraper.settings.browser_profile_dir)
+    assert str(scraper.settings.browser_profile_dir).endswith("data/chrome_profile")
+
+
+def test_chromium_mode_keeps_playwright_chromium(monkeypatch, tmp_path):
+    monkeypatch.setattr(scraper.settings, "BROWSER_MODE", "chromium")
+    monkeypatch.setattr(scraper.settings, "BROWSER_PROFILE_DIR", str(tmp_path / "bp"))
+    pw = fake_pw()
+    scraper.open_browser(pw)
+    kwargs = pw.chromium.launch_persistent_context.call_args.kwargs
+    assert "channel" not in kwargs
+    assert kwargs["user_data_dir"] == str(tmp_path / "bp")
+
+
+def test_missing_chrome_gives_clear_error(monkeypatch):
+    monkeypatch.setattr(scraper.settings, "BROWSER_MODE", "chrome_profile")
+    monkeypatch.setattr(scraper, "chrome_installed", lambda: False)
+    pw = fake_pw()
+    with pytest.raises(scraper.ScraperSetupError, match="BROWSER_MODE=chromium"):
+        scraper.open_browser(pw)
+    pw.chromium.launch_persistent_context.assert_not_called()
+
+
+def test_playwright_chrome_not_found_error_is_translated():
+    exc = Exception("Chromium distribution 'chrome' is not found at /opt/google/chrome/chrome")
+    assert "BROWSER_MODE=chromium" in scraper._friendly_error(exc)
+
+
+@pytest.mark.parametrize("url, expected, text", [
+    ("https://www.linkedin.com/feed/", True, "Logged in"),
+    ("https://www.linkedin.com/uas/login?session_redirect=feed", False, "Not logged in"),
+])
+def test_check_login_reports_and_scrapes_nothing(monkeypatch, capsys, url, expected, text):
+    page = MagicMock(url=url)
+    context = mock_playwright(monkeypatch, page)
+    assert scraper.check_login(sleep=lambda s: None) is expected
+    assert text in capsys.readouterr().out
+    page.goto.assert_called_once_with(scraper.LINKEDIN_FEED, wait_until="domcontentloaded",
+                                      timeout=30000)
+    page.evaluate.assert_not_called()  # no scrolling / extracting
+    context.close.assert_called_once()

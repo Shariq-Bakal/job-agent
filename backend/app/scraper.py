@@ -5,15 +5,18 @@ newest first), the "see more" expander scoped to posts, the JavaScript that
 reads posts, and scrolling the real results container.
 
 One-time login:   python -m app.scraper --login
+Check the login:  python -m app.scraper --check-login
 """
 import argparse
 import logging
 import random
+import shutil
 import threading
 import time
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
-from urllib.parse import quote
+from pathlib import Path
+from urllib.parse import quote, urlparse
 
 from sqlmodel import Session, select
 
@@ -144,7 +147,11 @@ def build_search_url(term: str) -> str:
 
 
 def is_logged_out(url: str) -> bool:
-    return any(marker in url for marker in LOGGED_OUT_MARKERS)
+    if any(marker in url for marker in LOGGED_OUT_MARKERS):
+        return True
+    # A logged-out visitor can also land on the guest homepage www.linkedin.com/
+    parts = urlparse(url)
+    return parts.netloc.endswith("linkedin.com") and parts.path in ("", "/")
 
 
 # ---------- saving ----------
@@ -228,13 +235,53 @@ def _fill_job(job: Job, raw: RawPost, result) -> None:
 
 # ---------- browser ----------
 
+# The exact launch arguments of the old extractor's BrowserManager.setup().
+OLD_LAUNCH_ARGS = [
+    "--no-first-run",
+    "--no-sandbox",
+    "--disable-blink-features=AutomationControlled",
+    "--disable-features=IsolateOrigins,site-per-process",
+    "--disable-background-timer-throttling",
+    "--disable-backgrounding-occluded-windows",
+    "--disable-renderer-backgrounding",
+]
+OLD_VIEWPORT = {"width": 1366, "height": 768}
+# Where Playwright looks for Google Chrome (channel="chrome") on Linux.
+CHROME_PATHS = ("/opt/google/chrome/chrome",)
+NO_CHROME_MSG = ("Google Chrome is not installed (needed for BROWSER_MODE=chrome_profile). "
+                 "Install Chrome, or set BROWSER_MODE=chromium in backend/.env.")
+
+
+def chrome_installed() -> bool:
+    return any(Path(p).exists() for p in CHROME_PATHS) or bool(shutil.which("google-chrome"))
+
+
 def open_browser(playwright):
-    """Persistent profile = cookies are kept, so you stay logged in between runs."""
-    return playwright.chromium.launch_persistent_context(
-        user_data_dir=str(settings.browser_profile_dir),
-        headless=False,
-        viewport={"width": 1366, "height": 850},
-    )
+    """Persistent profile = cookies are kept, so you stay logged in between runs.
+
+    chrome_profile: installed Google Chrome, launched with the old project's exact
+                    arguments, on a COPY of its profile (data/chrome_profile).
+    chromium:       Playwright's own Chromium on data/browser_profile.
+    """
+    profile = str(settings.browser_profile_dir)
+    if settings.BROWSER_MODE == "chrome_profile":
+        if not chrome_installed():
+            raise ScraperSetupError(NO_CHROME_MSG)
+        context = playwright.chromium.launch_persistent_context(
+            user_data_dir=profile,
+            channel="chrome",
+            headless=False,
+            args=OLD_LAUNCH_ARGS,
+            viewport=OLD_VIEWPORT,
+        )
+    else:
+        context = playwright.chromium.launch_persistent_context(
+            user_data_dir=profile,
+            headless=False,
+            viewport={"width": 1366, "height": 850},
+        )
+    context.set_default_timeout(30000)  # same 30 s default as the old code
+    return context
 
 
 def _start_playwright():
@@ -320,6 +367,8 @@ def _run_one_search(page, term: str, max_seconds: float, sleep) -> None:
 
 def _friendly_error(exc: Exception) -> str:
     text = str(exc)
+    if "distribution 'chrome' is not found" in text:
+        return NO_CHROME_MSG
     if "Executable doesn't exist" in text or "playwright install" in text:
         return "Chromium is not installed. Run: .venv/bin/playwright install chromium"
     if "ProcessSingleton" in text or "already in use" in text:
@@ -341,11 +390,38 @@ def login() -> None:
         context.close()
 
 
+def check_login(sleep=time.sleep) -> bool:
+    """Open the LinkedIn feed with the chosen profile, report, close. Scrapes nothing."""
+    print(f"BROWSER_MODE={settings.BROWSER_MODE}  profile={settings.browser_profile_dir}")
+    with _start_playwright() as pw:
+        context = open_browser(pw)
+        try:
+            page = context.pages[0] if context.pages else context.new_page()
+            page.goto(LINKEDIN_FEED, wait_until="domcontentloaded", timeout=30000)
+            sleep(3)  # LinkedIn may redirect a logged-out visitor after the page loads
+            logged_in = not is_logged_out(page.url)
+        finally:
+            context.close()
+    print("Logged in" if logged_in else f"Not logged in (LinkedIn sent us to {page.url})")
+    return logged_in
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="LinkedIn scraper")
     parser.add_argument("--login", action="store_true", help="open a browser to log in once")
+    parser.add_argument("--check-login", action="store_true",
+                        help="open LinkedIn, print 'Logged in' or 'Not logged in', close")
     args = parser.parse_args()
-    if args.login:
-        login()
-    else:
-        parser.print_help()
+    try:
+        if args.login:
+            login()
+        elif args.check_login:
+            raise SystemExit(0 if check_login() else 1)
+        else:
+            parser.print_help()
+    except ScraperSetupError as exc:
+        raise SystemExit(f"Error: {exc}")
+    except Exception as exc:
+        if type(exc).__module__.startswith("playwright"):
+            raise SystemExit(f"Error: {_friendly_error(exc)}")
+        raise

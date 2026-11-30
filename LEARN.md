@@ -244,7 +244,7 @@ re.search(r"\breact\b", "Great reaction", re.IGNORECASE)  # None
 # Part B: the LinkedIn scraper (`scraper.py`, `routes/scrape.py`)
 
 ## New files
-- `backend/app/scraper.py` opens Chromium with Playwright, runs each search, reads posts
+- `backend/app/scraper.py` opens the browser with Playwright (see "How the browser login works"), runs each search, reads posts
   with JavaScript inside the page, and saves them with `save_posts`. Run
   `python -m app.scraper --login` once to log in by hand.
 - `backend/app/routes/scrape.py` has `POST /scrape` (start in the background) and
@@ -291,6 +291,45 @@ stores cookies and local storage in `backend/data/browser_profile/` (a new folde
 old `chrome_data`). You log in once with `--login`, and every later run finds the same cookies,
 just like your normal Chrome remembers you. The folder is in `.gitignore` because those
 cookies **are** your LinkedIn session.
+
+## How the browser login works
+LinkedIn knows you're logged in because of **cookies** (mainly one called `li_at`) stored in
+the browser's **profile folder**. Whoever has that folder has your session; no password is
+needed. So "reusing my login" just means "starting the browser on a profile folder that
+already holds those cookies".
+
+`BROWSER_MODE` in `backend/.env` picks one of two setups:
+
+| Mode | Browser | Profile folder | How you get logged in |
+|---|---|---|---|
+| `chrome_profile` (default) | your installed Google Chrome (`channel="chrome"`) | `backend/data/chrome_profile` | already: it's a **copy** of the old project's `chrome_data` |
+| `chromium` | Playwright's own Chromium | `backend/data/browser_profile` | once, by hand: `python -m app.scraper --login` |
+
+- **Why a copy and not the old folder itself?** Chrome writes to its profile constantly
+  (cookies, history, lock files). Pointing at the old folder would change the old project.
+- **What was left out of the copy:**
+  - the lock files `SingletonLock/Socket/Cookie`, which say "a Chrome is using this
+    folder"; stale copies would make Chrome refuse to start;
+  - `Login Data`, Chrome's saved-passwords database, because we never copy passwords;
+  - the caches. Chrome rebuilds them, and leaving them out cut the copy from 1.7 GB to 40 MB.
+- **Same launch as before:** `open_browser()` uses the old `BrowserManager.setup()`
+  arguments exactly (`OLD_LAUNCH_ARGS`, viewport 1366×768, 30 s default timeout).
+  - The old code actually ran Playwright's **bundled Chromium**. Now it runs your installed
+    **Google Chrome** (`channel="chrome"`).
+  - The cookies still work because Playwright starts both browsers with
+    `--password-store=basic`, so both encrypt cookies with the same built-in key.
+- **Checking without scraping:** `python -m app.scraper --check-login` opens
+  `linkedin.com/feed/`, prints `Logged in` or `Not logged in` and closes. If LinkedIn
+  redirects you to `/login`, `/authwall`, `/checkpoint` or its guest homepage, you are
+  logged out.
+- **If the cookies expire** (LinkedIn logs everyone out now and then), run
+  `python -m app.scraper --login` once. It opens the same Chrome + `chrome_profile`, so you
+  log in inside the copy.
+- **No Chrome installed?** `open_browser()` raises a clear error that tells you to set
+  `BROWSER_MODE=chromium`.
+
+Node comparison: it's like Puppeteer's `puppeteer.launch({ channel: "chrome", userDataDir })`.
+`userDataDir` is the profile folder, and it's what keeps the session.
 
 ## What a background task is (vs. not awaiting a promise in Node)
 ```js
@@ -845,7 +884,7 @@ to Careers@Acme.com"*.
 3. **`routes/scrape.py` `start_scrape`** calls `scraper.try_start()` (lock: one run at a time),
    then `BackgroundTasks.add_task(scraper.run_scrape)`, and returns `{"started": true}` at once.
 4. **`scraper.run_scrape`** calls `_start_playwright()` and `open_browser()` (the persistent
-   profile in `data/browser_profile`), then `_check_login()`.
+   profile: `data/chrome_profile` or `data/browser_profile`, depending on `BROWSER_MODE`), then `_check_login()`.
 5. **`scraper._run_one_search` → `scrape_search(page, "react hiring")`**: opens
    `build_search_url()` (past 24 h, newest first), then loops `EXPAND_JS` → `EXTRACT_JS` →
    `SCROLL_JS` with 2–5 s waits. It returns `{author, headline, text, post_url}`.
@@ -920,7 +959,7 @@ one SMTP connection, and enforces daily and per-company limits with random delay
 
 I measured performance on 50,000 seeded jobs. A composite index halved a filtered query, and
 removing an index that misled SQLite's planner sped up the tracker. Batching commits and
-enabling WAL took saving 200 posts from 41 seconds to 0.2. There are 191 tests, with every
+enabling WAL took saving 200 posts from 41 seconds to 0.2. There are 200 tests, with every
 external service mocked, plus an end-to-end test."
 
 ---

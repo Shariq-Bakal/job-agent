@@ -1,6 +1,7 @@
 """App settings, loaded from environment variables and backend/.env."""
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -62,6 +63,11 @@ class Settings(BaseSettings):
     # Scraping
     SCRAPE_SEARCHES: str = DEFAULT_SEARCHES
     MAX_MINUTES_PER_SEARCH: float = Field(default=2, gt=0, le=30)
+    # "chrome_profile": your installed Google Chrome + a COPY of the old project's
+    #                   profile (keeps the LinkedIn login). "chromium": Playwright's
+    #                   own Chromium + its own profile (log in once with --login).
+    BROWSER_MODE: Literal["chrome_profile", "chromium"] = "chrome_profile"
+    CHROME_PROFILE_DIR: str = str(DATA_DIR / "chrome_profile")
     BROWSER_PROFILE_DIR: str = str(DATA_DIR / "browser_profile")
 
     # Sending
@@ -103,6 +109,9 @@ class Settings(BaseSettings):
 
     @property
     def browser_profile_dir(self) -> Path:
+        """The profile folder the scraper uses, depending on BROWSER_MODE."""
+        if self.BROWSER_MODE == "chrome_profile":
+            return _resolve(self.CHROME_PROFILE_DIR)
         return _resolve(self.BROWSER_PROFILE_DIR)
 
 
