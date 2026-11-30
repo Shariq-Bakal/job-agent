@@ -20,6 +20,15 @@ class JobStatus(str, Enum):
     bounced = "bounced"
 
 
+class ApplicationStatus(str, Enum):
+    dry_run = "dry_run"      # DRY_RUN was on: printed, not sent
+    sent = "sent"
+    replied = "replied"
+    interview = "interview"
+    rejected = "rejected"    # the company said no
+    bounced = "bounced"      # Gmail refused the address
+
+
 class RawPost(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     author: str | None = None
@@ -63,9 +72,9 @@ class EmailDraft(SQLModel, table=True):
 class Application(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     job_id: int = Field(foreign_key="job.id", index=True)
-    email: str
+    email: str = Field(index=True)         # "never email the same address twice" check
     subject: str
-    sent_at: datetime | None = None
+    sent_at: datetime | None = Field(default=None, index=True)  # daily limit check
     follow_up_on: datetime | None = None
-    status: str = "sent"
+    status: ApplicationStatus = Field(default=ApplicationStatus.sent, index=True)
     notes: str | None = None

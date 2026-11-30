@@ -466,3 +466,112 @@ problems), and click Approve. The AI saves you typing; you keep control.
    retry, Grok falling back to Qwen, bad JSON and a made-up "90%".
 5. *What is a Pydantic `field_validator`?* A function that runs while data is being validated
    and can clean or reject a value. Here it turns junk roles into `None`.
+
+---
+
+# Part D: safe sending (`mailer.py`, `routes/send.py`, `routes/applications.py`, `routes/stats.py`)
+
+## New files
+- `backend/app/mailer.py` contains:
+  - `build_message`: plain text plus the PDF attached as `application/pdf`.
+  - `Mailer`: one SMTP connection that reconnects once if it drops.
+  - The limit checks.
+  - `run_queue`: the background sender.
+- `backend/app/routes/send.py`: `POST /send/queue`, `GET /send/status`, `POST /send/stop`.
+- `backend/app/routes/applications.py`: `GET /applications?due_followup=true` and
+  `PATCH /applications/{id}`.
+- `backend/app/routes/stats.py`: `GET /stats`, the numbers for the dashboard cards.
+- `models.py` gained an `ApplicationStatus` enum (`dry_run, sent, replied, interview,
+  rejected, bounced`) and indexes on `Application.email`, `sent_at` and `status`.
+
+## Data flow
+```
+POST /send/queue ─► check_config() (resume is a PDF? Gmail password when not dry run?) → 400
+                ─► try_start() → 409 if already running ─► BackgroundTasks: run_queue()
+run_queue:  Mailer(...) once  (DRY_RUN → no Mailer at all)
+  for each APPROVED job:
+     stop pressed?              → stop
+     sent_today ≥ DAILY_LIMIT?  → stop
+     skip_reason(): already emailed? per-company limit today?  → skip (stays approved)
+     build_message(V2 draft + resume.pdf)
+     DRY_RUN → print, Application(status=dry_run)          job stays "approved"
+     else mailer.send():
+        SMTPAuthenticationError → STOP (wrong password)
+        SMTPRecipientsRefused   → Application(bounced), job "bounced", continue
+        network error           → count; 3 in a row → STOP
+        ok                      → Application(sent, follow_up_on = now + 6 days), job "sent"
+     wait random 45–120 s (stop_event.wait, so Stop interrupts the wait)
+```
+
+## How SMTP works (compared with nodemailer)
+SMTP is a text conversation with the mail server:
+`EHLO → STARTTLS (encrypt) → AUTH LOGIN → MAIL FROM → RCPT TO → DATA → QUIT`.
+```js
+// nodemailer
+const t = nodemailer.createTransport({ host: "smtp.gmail.com", port: 587, auth: {...} });
+await t.sendMail({ to, subject, text, attachments: [{ path: "cv.pdf" }] });
+```
+```python
+conn = smtplib.SMTP("smtp.gmail.com", 587)    # createTransport
+conn.starttls(); conn.login(user, app_password)
+conn.send_message(msg)                        # sendMail
+```
+`EmailMessage` is the message object: `set_content(body)` for the text and
+`add_attachment(bytes, maintype="application", subtype="pdf")` for the resume. The old code
+used `octet-stream` (unknown file type), so some mail clients showed a generic download.
+
+## Why one connection
+Logging in costs a TLS handshake and an AUTH round trip. More importantly, Gmail watches
+for **many logins in a short time**: 70 logins in an hour looks like a hacked account. One
+connection per run means one login. If Gmail drops an idle connection, `Mailer.send`
+reconnects **once**.
+
+## Why limits and random delays
+- **DAILY_LIMIT (70):** Gmail caps sending, and new or cold-emailing accounts get flagged much
+  sooner. Staying low protects your inbox reputation, so your emails don't land in spam.
+- **PER_DOMAIN_LIMIT (2/day):** five emails to five recruiters at one company look like spam
+  to that company. Free providers (gmail, yahoo, outlook, hotmail) are excluded because
+  thousands of unrelated recruiters use them.
+- **Random 45–120 s delay:** a fixed 5 s gap is an obvious bot pattern. A human-like random
+  gap is gentler on spam filters.
+- **Never twice:** the database (`Application.email`) is checked before *every* send, not a
+  case-sensitive JSON list.
+
+## What DRY_RUN protects you from
+With `DRY_RUN=true` (the default everywhere) the code **never even creates** an SMTP
+connection. It prints the email and saves an `Application` with status `dry_run`. You can
+test the whole flow (approve, queue, tracker, follow-ups) without a single real email. Dry-run
+rows only count toward limits *while* DRY_RUN is on, and the job stays `approved`, so after
+you set `DRY_RUN=false` the same jobs are really sent once.
+
+## The 3 most important pieces of code
+1. **The order of the `except` blocks in `_send_one`**
+   ```python
+   except smtplib.SMTPAuthenticationError: ... return "stop"     # wrong password
+   except smtplib.SMTPRecipientsRefused:   ... return "bounced"  # bad address only
+   except smtplib.SMTPResponseException:   ... return "stop"     # e.g. Gmail's own limit
+   except (smtplib.SMTPException, OSError): ... return "network"
+   ```
+   Python checks `except` blocks top to bottom, and `SMTPAuthenticationError` is *also* an
+   `SMTPResponseException` and an `OSError`. Specific errors must come first, like the
+   ordering of `catch` branches based on `instanceof` in JS.
+2. **`stop_event.wait(delay)`** sleeps for the delay, but returns **immediately** when
+   `POST /send/stop` calls `stop_event.set()`. A plain `time.sleep(120)` couldn't be
+   interrupted.
+3. **`counted_statuses()`**: one small function decides which Application rows count
+   toward the limits. That keeps the daily limit, per-domain limit and "never twice" rules
+   consistent.
+
+## Interview questions
+1. *How do you test email code without sending email?* Pass an `smtp_factory` into
+   `Mailer`. Tests pass a `FakeSMTP` class that records messages or raises chosen errors (a
+   wrong password, a refused recipient, a network error).
+2. *What is an app password?* A 16-character password Google generates for one app. It
+   works with 2FA and can be revoked without changing your real password.
+3. *What happens if the password is wrong?* The first `login()` raises
+   `SMTPAuthenticationError`, the queue stops, and the status says to check
+   `GMAIL_APP_PASSWORD`. The old code tried once per recipient.
+4. *Why is the daily limit counted from the database and not a counter in memory?* It
+   survives restarts and also counts emails sent in earlier runs the same day.
+5. *Why a JOIN in `/applications`?* It gets role and company for every row in **one** query,
+   instead of one query per application (the N+1 problem, see Part F).

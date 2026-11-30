@@ -1,0 +1,301 @@
+"""Safe email sending.
+
+Safety rules (all from .env):
+  - DRY_RUN=true (default): print the email, never connect to Gmail
+  - ONE SMTP connection per run (the old code logged in for every email)
+  - DAILY_LIMIT per calendar day, PER_DOMAIN_LIMIT per company per day
+  - random MIN..MAX delay between emails
+  - never email an address twice
+  - wrong password -> stop now; refused address -> mark bounced; 3 network errors in a row -> stop
+"""
+import logging
+import random
+import smtplib
+import ssl
+import threading
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timedelta, timezone
+from email.message import EmailMessage
+from email.utils import formataddr, make_msgid
+from pathlib import Path
+
+from sqlmodel import Session, func, select
+
+from app import db
+from app.config import settings
+from app.models import Application, ApplicationStatus, EmailDraft, Job, JobStatus
+
+log = logging.getLogger(__name__)
+
+SMTP_HOST, SMTP_PORT = "smtp.gmail.com", 587
+# Many different recruiters use these, so the per-company limit doesn't apply.
+FREE_MAIL_DOMAINS = {"gmail.com", "yahoo.com", "outlook.com", "hotmail.com"}
+MAX_NETWORK_ERRORS = 3
+
+
+class SendConfigError(Exception):
+    """Something needed for sending is missing (resume, Gmail password...)."""
+
+
+# ---------- building the email ----------
+
+def build_message(to: str, subject: str, body: str, resume_path: Path,
+                  sender: str, sender_name: str = "") -> EmailMessage:
+    """Plain-text email with the resume attached as a real PDF (application/pdf)."""
+    msg = EmailMessage()
+    msg["From"] = formataddr((sender_name, sender)) if sender_name else sender
+    msg["To"] = to
+    msg["Subject"] = subject
+    msg["Message-ID"] = make_msgid(domain=sender.split("@")[-1] or "localhost")
+    msg.set_content(body)
+    msg.add_attachment(resume_path.read_bytes(), maintype="application", subtype="pdf",
+                       filename=resume_path.name)
+    return msg
+
+
+def check_config() -> None:
+    """Raise SendConfigError with a clear message if we can't send."""
+    resume = settings.resume_file
+    if not resume.exists():
+        raise SendConfigError(f"Resume not found: {resume}. Set RESUME_PATH in .env.")
+    if resume.suffix.lower() != ".pdf":
+        raise SendConfigError(f"Resume must be a PDF, got {resume.name}")
+    if not settings.DRY_RUN and not (settings.GMAIL_ADDRESS and settings.GMAIL_APP_PASSWORD):
+        raise SendConfigError("GMAIL_ADDRESS and GMAIL_APP_PASSWORD are needed when DRY_RUN=false.")
+
+
+# ---------- one reusable SMTP connection ----------
+
+class Mailer:
+    def __init__(self, address: str, password: str, smtp_factory=smtplib.SMTP):
+        self.address, self.password = address, password
+        self.smtp_factory = smtp_factory
+        self.conn = None
+
+    def connect(self) -> None:
+        self.conn = self.smtp_factory(SMTP_HOST, SMTP_PORT, timeout=30)
+        self.conn.starttls(context=ssl.create_default_context())
+        self.conn.login(self.address, self.password)  # SMTPAuthenticationError if wrong
+
+    def send(self, msg: EmailMessage) -> None:
+        if self.conn is None:
+            self.connect()
+        try:
+            self.conn.send_message(msg)
+        except smtplib.SMTPServerDisconnected:
+            log.info("SMTP disconnected, reconnecting once")
+            self.connect()
+            self.conn.send_message(msg)
+
+    def close(self) -> None:
+        if self.conn is not None:
+            try:
+                self.conn.quit()
+            except smtplib.SMTPException:
+                pass
+            self.conn = None
+
+
+# ---------- limits (all read from the Application table) ----------
+
+def start_of_today() -> datetime:
+    """Midnight in YOUR timezone (a calendar day), converted to UTC."""
+    local_midnight = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+    return local_midnight.astimezone(timezone.utc)
+
+
+def counted_statuses() -> list[ApplicationStatus]:
+    """Dry-run rows only count while DRY_RUN is on, so testing never blocks real sends."""
+    real = [s for s in ApplicationStatus if s != ApplicationStatus.dry_run]
+    return list(ApplicationStatus) if settings.DRY_RUN else real
+
+
+def sent_today(session: Session) -> int:
+    return session.exec(select(func.count()).select_from(Application).where(
+        Application.sent_at >= start_of_today(),
+        Application.status.in_(counted_statuses()))).one()
+
+
+def sent_today_to_domain(session: Session, domain: str) -> int:
+    return session.exec(select(func.count()).select_from(Application).where(
+        Application.sent_at >= start_of_today(),
+        Application.email.like(f"%@{domain}"),
+        Application.status.in_(counted_statuses()))).one()
+
+
+def already_emailed(session: Session, email: str) -> bool:
+    return session.exec(select(Application.id).where(
+        Application.email == email, Application.status.in_(counted_statuses()))).first() is not None
+
+
+def skip_reason(session: Session, job: Job) -> str | None:
+    """Why this job can't be sent right now, or None if it can."""
+    if already_emailed(session, job.email):
+        return "already emailed"
+    if job.email_domain not in FREE_MAIL_DOMAINS and \
+            sent_today_to_domain(session, job.email_domain) >= settings.PER_DOMAIN_LIMIT:
+        return f"per-company limit ({settings.PER_DOMAIN_LIMIT}/day) for {job.email_domain}"
+    return None
+
+
+# ---------- status shown by GET /send/status ----------
+
+@dataclass
+class SendStatus:
+    running: bool = False
+    dry_run: bool = True
+    sent: int = 0
+    bounced: int = 0
+    skipped: list = field(default_factory=list)   # [{"job_id", "email", "reason"}]
+    errors: list = field(default_factory=list)
+    stopped_reason: str | None = None
+    current_email: str | None = None
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+
+
+status = SendStatus()
+stop_event = threading.Event()
+_lock = threading.Lock()
+
+
+def try_start() -> bool:
+    global status
+    with _lock:
+        if status.running:
+            return False
+        stop_event.clear()
+        status = SendStatus(running=True, dry_run=settings.DRY_RUN,
+                            started_at=datetime.now(timezone.utc))
+        return True
+
+
+def get_status(session: Session) -> dict:
+    data = asdict(status)
+    data["dry_run"] = settings.DRY_RUN
+    data["sent_today"] = sent_today(session)
+    data["daily_limit"] = settings.DAILY_LIMIT
+    data["remaining_today"] = max(0, settings.DAILY_LIMIT - data["sent_today"])
+    return data
+
+
+# ---------- the queue ----------
+
+def latest_v2(session: Session, job_id: int) -> EmailDraft | None:
+    return session.exec(select(EmailDraft).where(EmailDraft.job_id == job_id, EmailDraft.version == 2)
+                        .order_by(EmailDraft.id.desc())).first()
+
+
+def record(session: Session, job: Job, subject: str, app_status: ApplicationStatus) -> Application:
+    """Save an Application row and update the job."""
+    now = datetime.now(timezone.utc)
+    app = Application(job_id=job.id, email=job.email, subject=subject, sent_at=now,
+                      status=app_status)
+    if app_status in (ApplicationStatus.sent, ApplicationStatus.dry_run):
+        app.follow_up_on = now + timedelta(days=settings.FOLLOW_UP_DAYS)
+    if app_status == ApplicationStatus.sent:
+        job.status = JobStatus.sent
+    elif app_status == ApplicationStatus.bounced:
+        job.status = JobStatus.bounced
+    # dry_run: the job stays "approved", so it is really sent once DRY_RUN=false.
+    session.add_all([app, job])
+    session.commit()
+    return app
+
+
+def run_queue(smtp_factory=smtplib.SMTP, wait=None) -> None:
+    """Background task: send every approved job, respecting all limits."""
+    wait = wait or stop_event.wait  # waits the delay, but wakes up at once on /send/stop
+    mailer = None
+    try:
+        check_config()
+        if not settings.DRY_RUN:
+            mailer = Mailer(settings.GMAIL_ADDRESS, settings.GMAIL_APP_PASSWORD, smtp_factory)
+        with db.new_session() as session:
+            _send_all(session, mailer, wait)
+    except Exception as exc:
+        log.exception("Send queue crashed")
+        status.stopped_reason = status.stopped_reason or f"{type(exc).__name__}: {exc}"
+    finally:
+        if mailer:
+            mailer.close()
+        status.running = False
+        status.current_email = None
+        status.finished_at = datetime.now(timezone.utc)
+
+
+def _send_all(session: Session, mailer: Mailer | None, wait) -> None:
+    job_ids = session.exec(select(Job.id).where(Job.status == JobStatus.approved)
+                           .order_by(Job.id)).all()
+    network_errors = 0
+    for index, job_id in enumerate(job_ids):
+        if stop_event.is_set():
+            status.stopped_reason = "stopped by you"
+            return
+        if sent_today(session) >= settings.DAILY_LIMIT:
+            status.stopped_reason = f"daily limit reached ({settings.DAILY_LIMIT})"
+            return
+        job = session.get(Job, job_id)
+        result = _send_one(session, job, mailer)
+        if result == "stop":
+            return
+        if result == "network":
+            network_errors += 1
+            if network_errors >= MAX_NETWORK_ERRORS:
+                status.stopped_reason = f"{MAX_NETWORK_ERRORS} network errors in a row"
+                return
+            continue
+        network_errors = 0
+        if result == "sent" and index < len(job_ids) - 1:
+            wait(random.uniform(settings.MIN_DELAY_SECONDS, settings.MAX_DELAY_SECONDS))
+
+
+def _send_one(session: Session, job: Job, mailer: Mailer | None) -> str:
+    """Send one job. Returns "sent", "skipped", "bounced", "network" or "stop"."""
+    reason = skip_reason(session, job)
+    draft = latest_v2(session, job.id)
+    if reason or draft is None:
+        status.skipped.append({"job_id": job.id, "email": job.email, "reason": reason or "no V2 draft"})
+        return "skipped"
+
+    status.current_email = job.email
+    msg = build_message(job.email, draft.subject, draft.body, settings.resume_file,
+                        settings.GMAIL_ADDRESS or "dry-run@localhost", _sender_name())
+    if mailer is None:  # DRY_RUN
+        print(f"\n[DRY RUN] would send to {job.email}\nSubject: {draft.subject}\n{draft.body}\n"
+              f"Attachment: {settings.resume_file.name} (application/pdf)\n")
+        record(session, job, draft.subject, ApplicationStatus.dry_run)
+        status.sent += 1
+        return "sent"
+
+    try:
+        mailer.send(msg)
+    except smtplib.SMTPAuthenticationError:
+        status.stopped_reason = "Gmail rejected the login. Check GMAIL_APP_PASSWORD (an app password)."
+        return "stop"
+    except smtplib.SMTPRecipientsRefused:
+        record(session, job, draft.subject, ApplicationStatus.bounced)
+        status.bounced += 1
+        return "bounced"
+    except smtplib.SMTPResponseException as exc:  # e.g. Gmail's own sending limit: stop to be safe
+        status.stopped_reason = f"Gmail refused: {exc.smtp_code} {exc.smtp_error!r}"[:300]
+        return "stop"
+    except (smtplib.SMTPException, OSError) as exc:  # disconnects, timeouts, no internet
+        status.errors.append(f"{job.email}: {type(exc).__name__}: {exc}"[:300])
+        if mailer:
+            mailer.close()  # next send() reconnects
+        return "network"
+    record(session, job, draft.subject, ApplicationStatus.sent)
+    status.sent += 1
+    log.info("Sent to %s", job.email)
+    return "sent"
+
+
+def _sender_name() -> str:
+    if settings.SENDER_NAME:
+        return settings.SENDER_NAME
+    try:
+        from app.agent import load_profile
+        return load_profile().get("name", "")
+    except Exception:
+        return ""

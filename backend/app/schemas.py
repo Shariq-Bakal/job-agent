@@ -6,7 +6,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, EmailStr, Field
 
-from app.models import Application, EmailDraft, Job, JobStatus, RawPost
+from app.models import Application, ApplicationStatus, EmailDraft, Job, JobStatus, RawPost
 
 
 # ---------- jobs ----------
@@ -59,3 +59,23 @@ class PipelineOut(BaseModel):
 
 class BatchRequest(BaseModel):
     limit: int = Field(default=10, ge=1, le=50)
+
+
+# ---------- applications ----------
+
+class ApplicationUpdate(BaseModel):
+    status: ApplicationStatus | None = None
+    notes: str | None = Field(default=None, max_length=2000)
+
+
+class ApplicationOut(BaseModel):
+    application: Application
+    role: str | None
+    company: str | None
+
+
+class ApplicationList(BaseModel):
+    items: list[ApplicationOut]
+    total: int
+    page: int
+    limit: int

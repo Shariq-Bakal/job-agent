@@ -1,0 +1,283 @@
+"""mailer.py + send/applications/stats routes. smtplib is always fake."""
+import smtplib
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from sqlmodel import select
+
+from app import mailer
+from app.models import Application, ApplicationStatus, EmailDraft, Job, JobStatus
+
+
+class FakeSMTP:
+    """Stands in for smtplib.SMTP. `fail` maps an address to the exception to raise."""
+    instances = []
+
+    def __init__(self, host, port, timeout=None, fail=None, login_error=None):
+        self.host, self.port = host, port
+        self.sent, self.logins, self.fail, self.login_error = [], 0, fail or {}, login_error
+        FakeSMTP.instances.append(self)
+
+    def starttls(self, context=None):
+        pass
+
+    def login(self, user, password):
+        self.logins += 1
+        if self.login_error:
+            raise self.login_error
+
+    def send_message(self, msg):
+        error = self.fail.get(msg["To"])
+        if error:
+            raise error
+        self.sent.append(msg)
+
+    def quit(self):
+        pass
+
+
+def factory(**kwargs):
+    FakeSMTP.instances = []
+    return lambda host, port, timeout=None: FakeSMTP(host, port, timeout, **kwargs)
+
+
+@pytest.fixture
+def cfg(monkeypatch, tmp_path):
+    """Real-send settings with a tiny fake PDF. Each test can override with set()."""
+    pdf = tmp_path / "resume.pdf"
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    values = dict(DRY_RUN=False, GMAIL_ADDRESS="me@gmail.com", GMAIL_APP_PASSWORD="app-pass",
+                  RESUME_PATH=str(pdf), DAILY_LIMIT=70, PER_DOMAIN_LIMIT=2,
+                  MIN_DELAY_SECONDS=45, MAX_DELAY_SECONDS=120, SENDER_NAME="Test Person")
+
+    def set_(**changes):
+        for key, value in {**values, **changes}.items():
+            monkeypatch.setattr(mailer.settings, key, value)
+    set_()
+    return set_
+
+
+def approved_job(session, email, status=JobStatus.approved, with_draft=True):
+    job = Job(email=email, email_domain=email.split("@")[1], status=status, role="React Dev")
+    session.add(job)
+    session.commit()
+    if with_draft:
+        session.add(EmailDraft(job_id=job.id, version=2, subject=f"Hi {email}", body="Body text here."))
+        session.commit()
+    return job
+
+
+def run(fake_factory=None, waits=None):
+    assert mailer.try_start()
+    mailer.run_queue(smtp_factory=fake_factory or factory(), wait=(waits if waits is not None else []).append)
+    return mailer.status
+
+
+def apps(session):
+    session.expire_all()
+    return session.exec(select(Application).order_by(Application.id)).all()
+
+
+# ---------- build_message ----------
+
+def test_build_message_attaches_pdf(tmp_path):
+    pdf = tmp_path / "cv.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    msg = mailer.build_message("hr@acme.com", "Hello", "Body", pdf, "me@gmail.com", "Me")
+    parts = list(msg.iter_attachments())
+    assert len(parts) == 1
+    assert parts[0].get_content_type() == "application/pdf"
+    assert parts[0].get_filename() == "cv.pdf"
+    assert msg["From"] == "Me <me@gmail.com>" and msg["To"] == "hr@acme.com"
+    assert msg.get_body().get_content().strip() == "Body"
+
+
+# ---------- sending ----------
+
+def test_real_send_uses_one_connection_and_records_followup(session, cfg, engine):
+    a = approved_job(session, "a@acme.com")
+    approved_job(session, "b@beta.io")
+    approved_job(session, "c@gamma.dev")
+    waits = []
+    status = run(waits=waits)
+
+    assert status.sent == 3 and status.stopped_reason is None
+    assert len(FakeSMTP.instances) == 1 and FakeSMTP.instances[0].logins == 1  # ONE login
+    assert len(waits) == 2 and all(45 <= w <= 120 for w in waits)          # delay between, not after
+    rows = apps(session)
+    assert [r.status for r in rows] == [ApplicationStatus.sent] * 3
+    gap = rows[0].follow_up_on - rows[0].sent_at
+    assert gap == timedelta(days=6)
+    session.refresh(a)
+    assert a.status == JobStatus.sent
+
+
+def test_dry_run_never_connects(session, cfg, engine, capsys):
+    cfg(DRY_RUN=True, GMAIL_ADDRESS="", GMAIL_APP_PASSWORD="")
+    job = approved_job(session, "a@acme.com")
+    status = run()
+    assert status.sent == 1 and FakeSMTP.instances == []
+    assert "[DRY RUN] would send to a@acme.com" in capsys.readouterr().out
+    row = apps(session)[0]
+    assert row.status == ApplicationStatus.dry_run and row.follow_up_on is not None
+    session.refresh(job)
+    assert job.status == JobStatus.approved  # still approved: will be really sent later
+
+
+def test_dry_run_rows_do_not_block_real_sending(session, cfg, engine):
+    cfg(DRY_RUN=True)
+    approved_job(session, "a@acme.com")
+    run()
+    cfg(DRY_RUN=False)
+    status = run()
+    assert status.sent == 1 and len(FakeSMTP.instances[0].sent) == 1
+
+
+def test_daily_limit_stops_the_queue(session, cfg, engine):
+    cfg(DAILY_LIMIT=2)
+    for i in range(4):
+        approved_job(session, f"hr{i}@company{i}.com")
+    status = run()
+    assert status.sent == 2 and "daily limit" in status.stopped_reason
+
+
+def test_per_domain_limit_skips_but_not_for_gmail(session, cfg, engine):
+    for i in range(3):
+        approved_job(session, f"hr{i}@acme.com")
+    for i in range(3):
+        approved_job(session, f"rec{i}@gmail.com")
+    status = run()
+    assert status.sent == 5  # 2 acme + 3 gmail
+    assert [s["email"] for s in status.skipped] == ["hr2@acme.com"]
+    assert "per-company limit" in status.skipped[0]["reason"]
+
+
+def test_never_emails_the_same_address_twice(session, cfg, engine):
+    job = approved_job(session, "a@acme.com")
+    session.add(Application(job_id=job.id, email="a@acme.com", subject="old",
+                            sent_at=datetime.now(timezone.utc) - timedelta(days=30)))
+    session.commit()
+    status = run()
+    assert status.sent == 0 and status.skipped[0]["reason"] == "already emailed"
+
+
+def test_wrong_password_stops_immediately(session, cfg, engine):
+    approved_job(session, "a@acme.com")
+    approved_job(session, "b@beta.io")
+    status = run(factory(login_error=smtplib.SMTPAuthenticationError(535, b"bad credentials")))
+    assert status.sent == 0 and "GMAIL_APP_PASSWORD" in status.stopped_reason
+    assert FakeSMTP.instances[0].logins == 1  # did not try again for the 2nd email
+    assert apps(session) == []
+
+
+def test_refused_recipient_is_bounced_and_queue_continues(session, cfg, engine):
+    bad = approved_job(session, "gone@acme.com")
+    approved_job(session, "ok@beta.io")
+    refused = smtplib.SMTPRecipientsRefused({"gone@acme.com": (550, b"no such user")})
+    status = run(factory(fail={"gone@acme.com": refused}))
+    assert status.bounced == 1 and status.sent == 1
+    session.refresh(bad)
+    assert bad.status == JobStatus.bounced
+    assert [r.status for r in apps(session)] == [ApplicationStatus.bounced, ApplicationStatus.sent]
+
+
+def test_three_network_errors_in_a_row_stop(session, cfg, engine):
+    emails = [f"x{i}@d{i}.com" for i in range(5)]
+    for e in emails:
+        approved_job(session, e)
+    status = run(factory(fail={e: OSError("network down") for e in emails}))
+    assert "3 network errors" in status.stopped_reason and len(status.errors) == 3
+
+
+def test_job_without_v2_is_skipped(session, cfg, engine):
+    approved_job(session, "a@acme.com", with_draft=False)
+    assert run().skipped[0]["reason"] == "no V2 draft"
+
+
+def test_stop_event_stops_the_queue(session, cfg, engine):
+    approved_job(session, "a@acme.com")
+    approved_job(session, "b@beta.io")
+
+    def stop_during_delay(seconds):
+        mailer.stop_event.set()
+    assert mailer.try_start()
+    mailer.run_queue(smtp_factory=factory(), wait=stop_during_delay)
+    assert mailer.status.sent == 1 and mailer.status.stopped_reason == "stopped by you"
+
+
+def test_reconnects_once_after_disconnect(cfg):
+    calls = {"n": 0}
+
+    class Flaky(FakeSMTP):
+        def send_message(self, msg):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise smtplib.SMTPServerDisconnected("bye")
+            super().send_message(msg)
+    m = mailer.Mailer("me@gmail.com", "pw", smtp_factory=lambda h, p, timeout=None: Flaky(h, p))
+    m.send(mailer.build_message("a@b.co", "s", "b", mailer.settings.resume_file, "me@gmail.com"))
+    assert calls["n"] == 2
+
+
+# ---------- config checks ----------
+
+def test_missing_resume_or_password_is_a_clear_400(client, cfg):
+    cfg(RESUME_PATH="/nope/cv.pdf")
+    r = client.post("/send/queue")
+    assert r.status_code == 400 and "Resume not found" in r.json()["detail"]
+    cfg(GMAIL_APP_PASSWORD="")
+    assert "GMAIL_APP_PASSWORD" in client.post("/send/queue").json()["detail"]
+
+
+def test_docx_resume_is_refused(cfg, tmp_path):
+    docx = tmp_path / "cv.docx"
+    docx.write_bytes(b"x")
+    cfg(RESUME_PATH=str(docx))
+    with pytest.raises(mailer.SendConfigError, match="must be a PDF"):
+        mailer.check_config()
+
+
+# ---------- routes ----------
+
+def test_send_routes_in_dry_run(client, session, cfg):
+    cfg(DRY_RUN=True)
+    approved_job(session, "a@acme.com")
+    r = client.post("/send/queue")
+    assert r.json() == {"started": True, "dry_run": True}
+    s = client.get("/send/status").json()
+    assert s["running"] is False and s["sent"] == 1 and s["sent_today"] == 1
+    assert s["remaining_today"] == 69 and s["dry_run"] is True
+    assert client.post("/send/stop").json() == {"stopping": False}
+
+
+def test_applications_followup_filter_and_update(client, session, cfg):
+    job = approved_job(session, "a@acme.com", status=JobStatus.sent)
+    now = datetime.now(timezone.utc)
+    due = Application(job_id=job.id, email=job.email, subject="s", sent_at=now - timedelta(days=7),
+                      follow_up_on=now - timedelta(days=1), status=ApplicationStatus.sent)
+    later = Application(job_id=job.id, email="x@y.com", subject="s", sent_at=now,
+                        follow_up_on=now + timedelta(days=6), status=ApplicationStatus.sent)
+    session.add_all([due, later])
+    session.commit()
+
+    all_apps = client.get("/applications").json()
+    assert all_apps["total"] == 2 and all_apps["items"][0]["role"] == "React Dev"
+    due_list = client.get("/applications?due_followup=true").json()
+    assert [i["application"]["id"] for i in due_list["items"]] == [due.id]
+
+    r = client.patch(f"/applications/{due.id}", json={"status": "interview", "notes": "Call Monday"})
+    assert r.status_code == 200 and r.json()["status"] == "interview"
+    session.refresh(job)
+    assert job.status == JobStatus.interview
+    assert client.get("/applications?due_followup=true").json()["total"] == 0
+    assert client.patch("/applications/999", json={"status": "replied"}).status_code == 404
+    assert client.patch(f"/applications/{due.id}", json={"status": "nope"}).status_code == 422
+
+
+def test_stats(client, session, cfg):
+    approved_job(session, "a@acme.com", status=JobStatus.new)
+    approved_job(session, "b@acme.com", status=JobStatus.approved)
+    s = client.get("/stats").json()
+    assert s["jobs_by_status"]["new"] == 1 and s["jobs_by_status"]["approved"] == 1
+    assert s["jobs_by_status"]["sent"] == 0 and s["total_jobs"] == 2
+    assert s["dry_run"] is False and s["followups_due"] == 0
