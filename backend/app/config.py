@@ -5,6 +5,22 @@ from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
+DATA_DIR = BACKEND_DIR / "data"
+
+DEFAULT_SEARCHES = (
+    "react hiring,node.js hiring,mern hiring,full stack developer hiring,"
+    "frontend developer hiring,django hiring,javascript developer hiring"
+)
+
+
+def _split(value: str) -> list[str]:
+    """'a, b,,c' -> ['a', 'b', 'c']"""
+    return [part.strip() for part in value.split(",") if part.strip()]
+
+
+def _resolve(path: str) -> Path:
+    p = Path(path).expanduser()
+    return p if p.is_absolute() else BACKEND_DIR / p
 
 
 class Settings(BaseSettings):
@@ -12,10 +28,11 @@ class Settings(BaseSettings):
         env_file=BACKEND_DIR / ".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        env_ignore_empty=True,  # "KEY=" in .env means "use the default"
     )
 
     # Database
-    DATABASE_URL: str = f"sqlite:///{BACKEND_DIR / 'job_agent.db'}"
+    DATABASE_URL: str = f"sqlite:///{DATA_DIR / 'job_agent.db'}"
 
     # LLMs
     GROQ_API_KEY: str = ""
@@ -35,15 +52,51 @@ class Settings(BaseSettings):
     MAX_DELAY_SECONDS: int = 120
 
     # Filtering
-    RESUME_PATH: str = ""
+    RESUME_PATH: str = str(DATA_DIR / "Shariq-Firdous-Resume.pdf")
+    PROFILE_PATH: str = str(DATA_DIR / "my_profile.json")
     MAX_YEARS_EXPERIENCE: int = 3
     # Comma-separated, e.g. "Remote,Bangalore,Pune". Empty = allow everything.
     ALLOWED_LOCATIONS: str = ""
 
+    # Scraping
+    SCRAPE_SEARCHES: str = DEFAULT_SEARCHES
+    MAX_MINUTES_PER_SEARCH: float = 2
+    BROWSER_PROFILE_DIR: str = str(DATA_DIR / "browser_profile")
+
+    # Sending
+    SENDER_NAME: str = ""
+    FOLLOW_UP_DAYS: int = 6
+
     @property
     def allowed_locations(self) -> list[str]:
-        """ALLOWED_LOCATIONS split into a clean, lowercase list."""
-        return [p.strip().lower() for p in self.ALLOWED_LOCATIONS.split(",") if p.strip()]
+        """ALLOWED_LOCATIONS as a clean, lowercase list."""
+        return [p.lower() for p in _split(self.ALLOWED_LOCATIONS)]
+
+    @property
+    def searches(self) -> list[str]:
+        return _split(self.SCRAPE_SEARCHES)
+
+    @property
+    def database_url(self) -> str:
+        """Like DATABASE_URL, but a relative SQLite file is placed under backend/."""
+        prefix = "sqlite:///"
+        url = self.DATABASE_URL
+        if url.startswith(prefix) and not url.startswith(prefix + "/") and len(url) > len(prefix):
+            return prefix + str(_resolve(url[len(prefix):]))
+        return url
+
+    # Relative paths in .env are relative to backend/, wherever you start the app from.
+    @property
+    def resume_file(self) -> Path:
+        return _resolve(self.RESUME_PATH)
+
+    @property
+    def profile_file(self) -> Path:
+        return _resolve(self.PROFILE_PATH)
+
+    @property
+    def browser_profile_dir(self) -> Path:
+        return _resolve(self.BROWSER_PROFILE_DIR)
 
 
 @lru_cache

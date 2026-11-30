@@ -236,3 +236,108 @@ re.search(r"\breact\b", "Great reaction", re.IGNORECASE)  # None
    It's like a JS object with a fixed shape. `FilterResult` is one.
 5. *What is `@pytest.mark.parametrize`?* It runs one test function once per input row, like
    `test.each` in Jest.
+
+---
+
+# Part B: the LinkedIn scraper (`scraper.py`, `routes/scrape.py`)
+
+## New files
+- `backend/app/scraper.py` opens Chromium with Playwright, runs each search, reads posts
+  with JavaScript inside the page, and saves them with `save_posts`. Run
+  `python -m app.scraper --login` once to log in by hand.
+- `backend/app/routes/scrape.py` has `POST /scrape` (start in the background) and
+  `GET /scrape/status` (progress).
+- `backend/tests/test_scraper.py` uses a fake page object, so no real browser is needed.
+
+## Data flow
+```
+POST /scrape ─► try_start() ─► BackgroundTasks ─► run_scrape(searches)
+                                                    │  open_browser (persistent profile)
+                                                    │  _check_login → LoggedOutError?
+                                                    ▼  for each search:
+            scrape_search(page) ── loop: EXPAND_JS → EXTRACT_JS → SCROLL_JS → sleep 2–5 s
+                                   stop after max minutes, or 30 s with no new posts
+                                                    ▼
+            save_posts(session, posts) ── text_hash dup? → evaluate_post → Job(new|rejected)
+                                                    ▼
+            status.* counters  ◄── GET /scrape/status (the dashboard polls it every 3 s)
+            sleep 20–60 s, then the next search
+```
+
+## Playwright vs Puppeteer
+They do the same job: drive a real browser from code. Playwright comes from the team that
+built Puppeteer, and its API will feel familiar:
+
+| Puppeteer (JS) | Playwright (Python, sync API) |
+|---|---|
+| `await page.goto(url)` | `page.goto(url)` |
+| `await page.evaluate(() => …)` | `page.evaluate("() => …")` (the JS is passed as a **string**) |
+| `puppeteer.launch({userDataDir})` | `chromium.launch_persistent_context(user_data_dir=…)` |
+
+I use the **sync** API (no `await`) because the scraper runs in a background *thread*, where
+plain blocking code is simpler.
+
+## `page.evaluate`
+It sends a JavaScript function to the browser, runs it **inside the LinkedIn page** (with
+full access to `document`), and sends the return value back to Python as JSON. `EXTRACT_JS`
+returns `[{author, headline, text, post_url}, …]`, which arrives in Python as a list of dicts.
+Only JSON-friendly values cross that boundary, not DOM elements.
+
+## Why a persistent profile keeps you logged in
+Normally every Playwright launch is a fresh, empty browser. `launch_persistent_context`
+stores cookies and local storage in `backend/data/browser_profile/` (a new folder, not the
+old `chrome_data`). You log in once with `--login`, and every later run finds the same cookies,
+just like your normal Chrome remembers you. The folder is in `.gitignore` because those
+cookies **are** your LinkedIn session.
+
+## What a background task is (vs. not awaiting a promise in Node)
+```js
+// Node: start the work, don't await it, answer right away
+app.post("/scrape", (req, res) => { runScrape(); res.json({ started: true }); });
+```
+```python
+@router.post("")
+def start_scrape(background: BackgroundTasks):
+    background.add_task(scraper.run_scrape, searches)   # runs AFTER the response is sent
+    return {"started": True}
+```
+A scrape takes 15+ minutes. If the route waited, the browser tab would hang and time out.
+FastAPI runs the task after it sends the response; a normal `def` task runs in a thread pool.
+- **Progress** lives in a module-level `ScrapeStatus` object in memory. That's fine for a
+  one-user app with one server process. It resets on restart, which is OK because the
+  *results* are already in SQLite. With several servers you'd use Redis or a DB table.
+- **One run at a time:** `try_start()` checks and sets `running` inside a `threading.Lock`,
+  so two quick clicks can't start two browsers. The second one gets **409 Conflict**.
+
+## The 3 most important pieces of code
+1. **`scrape_search`'s loop condition**
+   ```python
+   while clock() - start < max_seconds and clock() - last_new < idle_seconds:
+   ```
+   There are two stop rules: the total time per search, and "nothing new for 30 s".
+   `clock` and `sleep` are **parameters**, so tests pass a fake clock and finish instantly.
+2. **`save_posts` duplicate handling**: `text_hash` is checked against the database (not a
+   per-run set, which was the old bug), so a post found by both "react" and "mern" is saved
+   once. A post from an email that already has a Job never creates a second Job.
+   Exception: a *rejected* job comes back as `new` if the same recruiter posts a role that fits.
+3. **Logout detection**: `is_logged_out(page.url)` looks for `/login`, `/checkpoint` and
+   `/authwall`, and raises `LoggedOutError`. The run stops with a clear message instead of
+   scrolling a login page for 15 minutes.
+
+## Being gentle with LinkedIn
+Random 20–60 s between searches, 2–5 s between scrolls, a visible (not headless) window,
+and **no** anti-detection flags. Scraping is still against LinkedIn's terms of service, so
+run it sparingly (e.g. once a day).
+
+## Interview questions
+1. *Why not call `run_scrape` directly in the route?* The request would block for 15+ minutes.
+   Background tasks return immediately, and the frontend polls the status.
+2. *How do you test a scraper without a browser?* Put browser work behind small functions
+   (`_start_playwright`, `open_browser`) and replace them with `MagicMock`. The fake page's
+   `evaluate` returns canned posts.
+3. *What is a race condition here, and how is it prevented?* Two clicks could both see
+   `running == False`. A lock makes "check and set" one atomic step.
+4. *Why sync Playwright, not async?* FastAPI runs `def` background tasks in a worker thread
+   where no event loop is running, and sync code is easier to read.
+5. *Why store RawPost even when it's rejected?* Duplicate detection (we won't re-check it
+   tomorrow) and debugging (you can read why it was rejected).

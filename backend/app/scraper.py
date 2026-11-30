@@ -1,0 +1,330 @@
+"""LinkedIn post scraper (Playwright).
+
+Reuses the ideas that worked in the old extractor: the search URL (past 24 h,
+newest first), the "see more" expander scoped to posts, the JavaScript that
+reads posts, and scrolling the real results container.
+
+One-time login:   python -m app.scraper --login
+"""
+import argparse
+import logging
+import random
+import threading
+import time
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+from urllib.parse import quote
+
+from sqlmodel import Session, select
+
+from app import db
+from app.config import settings
+from app.filters import evaluate_post, text_hash
+from app.models import Job, JobStatus, RawPost
+
+log = logging.getLogger(__name__)
+
+LINKEDIN_FEED = "https://www.linkedin.com/feed/"
+LINKEDIN_LOGIN = "https://www.linkedin.com/login"
+LOGGED_OUT_MARKERS = ("/login", "/authwall", "/checkpoint", "/uas/login", "signup")
+
+# ---------- JavaScript that runs inside the LinkedIn page ----------
+
+# Click only the "see more" button inside each post, never the top-nav "More" menu.
+EXPAND_JS = """
+() => {
+  let clicked = 0;
+  document.querySelectorAll(
+    'button[data-testid="expandable-text-button"], button.feed-shared-inline-show-more-text__button'
+  ).forEach(btn => {
+    if (!btn.closest('article, .feed-shared-update-v2, [data-urn], [data-id]')) return;
+    if ((btn.innerText || '').toLowerCase().includes('more')) { btn.click(); clicked++; }
+  });
+  return clicked;
+}
+"""
+
+# Read every visible post: text, author, headline and a link to the post.
+EXTRACT_JS = """
+() => {
+  const posts = [];
+  document.querySelectorAll('[data-testid="expandable-text-box"], .feed-shared-update-v2__description')
+    .forEach(box => {
+      const text = (box.innerText || '').trim();
+      if (text.length < 50) return;
+      const card = box.closest('article, [data-urn], .feed-shared-update-v2');
+      let author = '', headline = '', url = '';
+      if (card) {
+        for (const a of card.querySelectorAll('a[href*="/in/"], a[href*="/company/"]')) {
+          const span = a.querySelector('span[aria-hidden="true"]');
+          if (span && span.innerText.trim()) { author = span.innerText.trim(); break; }
+        }
+        const desc = card.querySelector('.update-components-actor__description, .feed-shared-actor__description');
+        if (desc) headline = desc.innerText.trim();
+        const urn = card.getAttribute('data-urn') ||
+                    (card.closest('[data-urn]') || {getAttribute: () => ''}).getAttribute('data-urn');
+        if (urn && urn.includes('activity')) url = 'https://www.linkedin.com/feed/update/' + urn + '/';
+      }
+      posts.push({ author, headline, text, post_url: url });
+    });
+  return posts;
+}
+"""
+
+# Scroll the biggest scrollable element that contains posts (or the window).
+SCROLL_JS = """
+(stepPx) => {
+  let best = null, bestScore = -1;
+  for (const el of document.querySelectorAll('main, div, section')) {
+    const s = getComputedStyle(el);
+    if (!['auto', 'scroll'].includes(s.overflowY) || el.scrollHeight <= el.clientHeight + 50) continue;
+    const score = el.querySelectorAll('[data-testid="expandable-text-box"], article').length * 1000 + el.scrollHeight;
+    if (score > bestScore) { bestScore = score; best = el; }
+  }
+  if (best) best.scrollBy(0, stepPx); else window.scrollBy(0, stepPx);
+}
+"""
+
+
+class LoggedOutError(Exception):
+    """LinkedIn sent us to a login / checkpoint page."""
+
+
+class ScraperSetupError(Exception):
+    """Playwright or its browser is not installed."""
+
+
+# ---------- progress shown by GET /scrape/status ----------
+
+@dataclass
+class ScrapeStatus:
+    running: bool = False
+    current_search: str | None = None
+    searches_done: int = 0
+    searches_total: int = 0
+    posts_found: int = 0
+    jobs_created: int = 0
+    rejected: int = 0
+    duplicates: int = 0
+    error: str | None = None
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+
+
+status = ScrapeStatus()
+_lock = threading.Lock()
+
+
+def try_start(total: int) -> bool:
+    """Mark a run as started. False if one is already running (thread-safe)."""
+    global status
+    with _lock:
+        if status.running:
+            return False
+        status = ScrapeStatus(running=True, searches_total=total,
+                              started_at=datetime.now(timezone.utc))
+        return True
+
+
+def get_status() -> dict:
+    return asdict(status)
+
+
+# ---------- pure helpers ----------
+
+def build_search_url(term: str) -> str:
+    """LinkedIn content search: posts from the last 24 h, newest first."""
+    return (
+        "https://www.linkedin.com/search/results/content/"
+        f"?keywords={quote(term)}"
+        "&origin=FACETED_SEARCH"
+        "&sortBy=%5B%22date_posted%22%5D"
+        "&datePosted=%5B%22past-24h%22%5D"
+    )
+
+
+def is_logged_out(url: str) -> bool:
+    return any(marker in url for marker in LOGGED_OUT_MARKERS)
+
+
+# ---------- saving ----------
+
+def save_posts(session: Session, posts: list[dict]) -> dict:
+    """Store new posts, run the filters, create Jobs. Returns counts.
+
+    - Same post seen before (text_hash)  -> skipped as duplicate
+    - Email already has a Job            -> RawPost saved, no new Job
+      (except: a REJECTED job is re-opened if this newer post passes)
+    """
+    counts = {"posts_found": 0, "jobs_created": 0, "rejected": 0, "duplicates": 0}
+    for post in posts:
+        text = (post.get("text") or "").strip()
+        if not text:
+            continue
+        h = text_hash(text)
+        if session.exec(select(RawPost.id).where(RawPost.text_hash == h)).first():
+            counts["duplicates"] += 1
+            continue
+
+        raw = RawPost(author=post.get("author") or None, headline=post.get("headline") or None,
+                      text=text, post_url=post.get("post_url") or None, text_hash=h)
+        session.add(raw)
+        session.flush()  # gives raw.id
+        counts["posts_found"] += 1
+
+        extra = f"{raw.author or ''} {raw.headline or ''}"
+        result = evaluate_post(text, settings, extra_text=extra)
+        outcome = _save_job(session, raw, result)
+        counts[outcome] += 1
+        session.commit()
+    return counts
+
+
+def _save_job(session: Session, raw: RawPost, result) -> str:
+    """Create or update the Job for one post. Returns which counter to bump."""
+    if result.email is None:
+        return "rejected"  # no email -> nothing to apply to, keep only the RawPost
+
+    existing = session.exec(select(Job).where(Job.email == result.email)).first()
+    if existing:
+        if existing.status == JobStatus.rejected and result.passed:
+            _fill_job(existing, raw, result)  # the recruiter posted a better-fitting job
+            return "jobs_created"
+        return "duplicates"
+
+    job = Job(email=result.email, email_domain=result.email.split("@", 1)[1])
+    _fill_job(job, raw, result)
+    session.add(job)
+    return "jobs_created" if result.passed else "rejected"
+
+
+def _fill_job(job: Job, raw: RawPost, result) -> None:
+    job.raw_post_id = raw.id
+    job.author_name = raw.author
+    job.technology = ", ".join(result.technologies) or None
+    job.min_years = result.min_years
+    job.status = JobStatus.new if result.passed else JobStatus.rejected
+    job.reject_reason = result.reason
+
+
+# ---------- browser ----------
+
+def open_browser(playwright):
+    """Persistent profile = cookies are kept, so you stay logged in between runs."""
+    return playwright.chromium.launch_persistent_context(
+        user_data_dir=str(settings.browser_profile_dir),
+        headless=False,
+        viewport={"width": 1366, "height": 850},
+    )
+
+
+def _start_playwright():
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError as exc:  # pragma: no cover
+        raise ScraperSetupError("Playwright is not installed: pip install playwright") from exc
+    return sync_playwright()
+
+
+def _now() -> float:
+    return time.monotonic()  # a function, so tests can replace it
+
+
+def scrape_search(page, term: str, max_seconds: float, idle_seconds: float = 30,
+                  sleep=time.sleep, clock=None) -> list[dict]:
+    """Scroll one search and collect posts until time is up or nothing new for idle_seconds."""
+    clock = clock or _now
+    page.goto(build_search_url(term), wait_until="domcontentloaded", timeout=30000)
+    sleep(3)
+    found: dict[str, dict] = {}
+    start = last_new = clock()
+    while clock() - start < max_seconds and clock() - last_new < idle_seconds:
+        if is_logged_out(page.url):
+            raise LoggedOutError(f"LinkedIn logged us out (at {page.url}). Run: python -m app.scraper --login")
+        page.evaluate(EXPAND_JS)
+        for post in page.evaluate(EXTRACT_JS) or []:
+            key = text_hash(post.get("text", ""))
+            if key not in found:
+                found[key] = post
+                last_new = clock()
+        page.evaluate(SCROLL_JS, 1200)
+        sleep(random.uniform(2, 5))  # gentle: 2-5 s between scrolls
+    return list(found.values())
+
+
+def run_scrape(searches: list[str], max_minutes: float | None = None, sleep=time.sleep) -> None:
+    """Background task: run every search, save posts after each one."""
+    max_seconds = (max_minutes or settings.MAX_MINUTES_PER_SEARCH) * 60
+    try:
+        with _start_playwright() as pw:
+            context = open_browser(pw)
+            try:
+                page = context.pages[0] if context.pages else context.new_page()
+                _check_login(page)
+                for i, term in enumerate(searches):
+                    try:
+                        _run_one_search(page, term, max_seconds, sleep)
+                    except LoggedOutError:
+                        raise  # no point trying the other searches
+                    except Exception as exc:  # e.g. one page timed out: try the next search
+                        log.warning("Search %r failed: %s", term, exc)
+                        status.error = f"search '{term}' failed: {_friendly_error(exc)}"
+                    if i < len(searches) - 1:
+                        sleep(random.uniform(20, 60))  # gentle: 20-60 s between searches
+            finally:
+                context.close()
+    except Exception as exc:  # shown in GET /scrape/status
+        log.exception("Scrape failed")
+        status.error = _friendly_error(exc)
+    finally:
+        status.running = False
+        status.current_search = None
+        status.finished_at = datetime.now(timezone.utc)
+
+
+def _check_login(page) -> None:
+    page.goto(LINKEDIN_FEED, wait_until="domcontentloaded", timeout=30000)
+    if is_logged_out(page.url):
+        raise LoggedOutError("Not logged in to LinkedIn. Run once: python -m app.scraper --login")
+
+
+def _run_one_search(page, term: str, max_seconds: float, sleep) -> None:
+    status.current_search = term
+    posts = scrape_search(page, term, max_seconds, sleep=sleep)
+    with db.new_session() as session:
+        counts = save_posts(session, posts)
+    for key, value in counts.items():
+        setattr(status, key, getattr(status, key) + value)
+    status.searches_done += 1
+    log.info("Search %r: %s", term, counts)
+
+
+def _friendly_error(exc: Exception) -> str:
+    text = str(exc)
+    if "Executable doesn't exist" in text or "playwright install" in text:
+        return "Chromium is not installed. Run: .venv/bin/playwright install chromium"
+    return f"{type(exc).__name__}: {text}"[:500]
+
+
+# ---------- one-time manual login ----------
+
+def login() -> None:
+    """Open a browser window so you can log in to LinkedIn by hand, once."""
+    with _start_playwright() as pw:
+        context = open_browser(pw)
+        page = context.pages[0] if context.pages else context.new_page()
+        page.goto(LINKEDIN_LOGIN)
+        input("Log in to LinkedIn in the browser window, then press ENTER here... ")
+        page.goto(LINKEDIN_FEED, wait_until="domcontentloaded")
+        print("Logged in!" if not is_logged_out(page.url) else "Still logged out - try again.")
+        context.close()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="LinkedIn scraper")
+    parser.add_argument("--login", action="store_true", help="open a browser to log in once")
+    args = parser.parse_args()
+    if args.login:
+        login()
+    else:
+        parser.print_help()
