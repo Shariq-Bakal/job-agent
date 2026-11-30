@@ -35,3 +35,27 @@ class JobDetail(BaseModel):
     job: Job
     raw_post: RawPost | None
     drafts: list[EmailDraft]
+
+
+# ---------- drafts ----------
+
+class DraftEdit(BaseModel):
+    subject: str = Field(min_length=3, max_length=200)
+    body: str = Field(min_length=20, max_length=5000)
+
+
+class DraftEditResult(BaseModel):
+    draft: EmailDraft
+    problems: list[str]  # code_checks result, shown in the UI
+
+
+class PipelineOut(BaseModel):
+    job: Job
+    rejected: bool
+    v1: EmailDraft | None
+    v2: EmailDraft | None
+    feedback: dict
+
+
+class BatchRequest(BaseModel):
+    limit: int = Field(default=10, ge=1, le=50)

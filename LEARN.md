@@ -341,3 +341,128 @@ run it sparingly (e.g. once a day).
    where no event loop is running, and sync code is easier to read.
 5. *Why store RawPost even when it's rejected?* Duplicate detection (we won't re-check it
    tomorrow) and debugging (you can read why it was rejected).
+
+---
+
+# Part C: two LLMs with reflection (`llm.py`, `agent.py`, `routes/drafts.py`)
+
+## New files
+- `backend/data/my_profile.json` holds **only** facts from the resume PDF. It's the single
+  source of truth for what the AI may say about me. Notice period isn't in the resume, so it's
+  `null`. Git ignores this file because it has my phone number.
+- `backend/app/llm.py`: one function, `chat(provider, system, user)`, for both models, with
+  `<think>` stripping, JSON parsing with fallbacks, retries and clear errors.
+- `backend/app/agent.py` has the prompts, Pydantic models for the answers, the junk guard,
+  `code_checks`, and `run_pipeline`.
+- `backend/app/routes/drafts.py`:
+  - `POST /jobs/{id}/draft`
+  - `POST /drafts/batch` and `GET /drafts/batch/status`
+  - `PUT /drafts/{id}`
+  - `POST /jobs/{id}/approve`
+- `tests/fakes.py`, `tests/test_llm.py`, `tests/test_agent.py`: both LLMs are always fake.
+
+## Data flow
+```
+POST /jobs/7/draft
+  └► run_pipeline(session, 7)
+       load_profile()                         ← fail early if my_profile.json is missing
+       classify_post(post)       [Qwen]       → Classification (Pydantic) → junk guard
+          not a job / too many years? → status=rejected, reject_reason="ai: …"  STOP
+       write_email(job, profile) [Qwen]       → Draft V1 {subject, body}
+       review_email(V1)          [Grok]       → Review {score, issues, made_up_claims, V2}
+          (Grok down / no credits → same prompt to Qwen, model_used="qwen-fallback")
+       code_checks(V2)           [Python]     → ["Numbers not in your profile: 90", …]
+          problems? → review_email(V1, problems)  ← reflection round 2, ONE retry
+          still problems? → saved anyway, feedback.needs_edit = true
+       save EmailDraft v1 + v2, job.status = drafted
+  ◄── {job, v1, v2, feedback}
+YOU read it in /jobs/7 → edit → POST /jobs/7/approve   ← human in the loop
+```
+
+## Reflection: a writer and a reviewer
+One model writes, a second model **critiques** and rewrites. The reviewer sees the draft, the
+job and the profile, and answers in a fixed JSON shape: a score, a list of issues, any claims
+not in the profile, and an improved V2. It's like a code review: the person who wrote the code
+is the worst at spotting its mistakes.
+
+## Why two different models?
+- **Different blind spots.** A model reviewing its own text tends to approve it. A different
+  model family (Qwen vs Grok) disagrees more often, which is what a reviewer is for.
+- **Cost and speed.** Qwen on Groq is fast and cheap, so it does the high-volume steps
+  (classify every post, write every draft). Grok does one review per draft.
+- **Resilience.** If xAI is down or out of credits, Qwen takes over the review
+  (`qwen-fallback`), so the pipeline never stops completely.
+
+## Why `code_checks` exist even with AI
+LLMs are **probabilistic**: "never invent numbers" in a prompt is a request, not a guarantee.
+`code_checks` is deterministic Python that can't be talked out of a rule:
+- Every number in the email must appear in `my_profile.json` (or in their post, for "your
+  1-3 years role"). A made-up "improved speed by 90%" is caught 100% of the time.
+- Word limit, no `[placeholders]`, no spam words (with "feel free" allowed), the GitHub link,
+  and "Resume attached".
+
+It's like validating a form on the server even when the frontend already validates it.
+
+## JSON mode + validation
+- `response_format={"type": "json_object"}` asks the API for JSON only. If a model doesn't
+  support it, `_create` asks again without it.
+- `parse_json` still doesn't trust the result. It strips `<think>…</think>`, tries
+  `json.loads`, and falls back to the first `{…}` block (which handles "Sure! Here it is:
+  {…}"). Otherwise it raises `LLMFormatError`.
+- The dict then goes through a **Pydantic model** (`Classification`, `Draft`, `Review`):
+  right keys, right types, `score` between 1 and 10. Field validators clean junk: "We Look"
+  as a company becomes `None`, and `"3-5"` as `min_years` becomes `None`. It's the zod
+  `schema.parse(json)` pattern from JS.
+
+## Retries with backoff
+```python
+for attempt in range(4):          # 1 try + 3 retries
+    try: return call()
+    except (RateLimitError, APITimeoutError, APIConnectionError):
+        sleep((2, 4, 8)[attempt])  # wait longer each time
+```
+A 429 means "too many requests right now". Retrying immediately makes it worse, and waiting
+gives the limit time to reset. **Only temporary errors are retried.** A wrong API key (401) or
+no credits (402) fails at once, because waiting won't fix it. `sleep` is a parameter, so tests
+check `waits == [2, 4, 8]` without actually waiting 14 seconds.
+
+## Human in the loop
+Nothing the AI writes is ever sent automatically. `POST /jobs/{id}/approve` only works when
+a V2 draft exists and the job is `drafted`, and the sender only reads `approved` jobs. You
+read every email, can edit it (`PUT /drafts/{id}` re-runs `code_checks` and shows the
+problems), and click Approve. The AI saves you typing; you keep control.
+
+## The 3 most important pieces of code
+1. **`review_email`'s fallback**
+   ```python
+   try:
+       data = llm.chat_json("grok", system, user)
+       return _validate(Review, data), "grok:…"
+   except llm.LLMError:                      # missing key, 402, bad JSON, 3x 429…
+       data = llm.chat_json("qwen", system, user)
+       return _validate(Review, data), "qwen-fallback"
+   ```
+   `model_used` is stored on the draft, so you can always see who reviewed it.
+2. **`code_checks`' number rule**
+   ```python
+   allowed = _numbers(json.dumps(profile)) | _numbers(allowed_text)
+   made_up = sorted(_numbers(subject + body) - allowed)   # set difference
+   ```
+3. **`_apply_classification`**: the AI result can **reject** a job (not a real post, or too
+   many years), and otherwise only fills in fields it actually found
+   (`job.role = c.role or job.role`).
+
+## Interview questions
+1. *How do you stop the LLM from lying about you?* There are three layers: a profile-only
+   prompt, a reviewer that lists made-up claims, and deterministic `code_checks` on numbers.
+   A human approves at the end.
+2. *What happens when the API returns 429?* We retry up to 3 times with exponential backoff
+   (2, 4, 8 s). After that, a clear `LLMError` goes to the UI or batch status.
+3. *Why does the app start without API keys?* Clients are created lazily in `get_client`. A
+   missing key raises `LLMConfigError` only when an AI feature is used, and the route returns
+   503 with the key's name.
+4. *How do you test LLM code without calling the API?* Replace `llm.chat_json` (or
+   `get_client`) with a fake that returns canned JSON or raises errors. The tests cover a 429
+   retry, Grok falling back to Qwen, bad JSON and a made-up "90%".
+5. *What is a Pydantic `field_validator`?* A function that runs while data is being validated
+   and can clean or reject a value. Here it turns junk roles into `None`.

@@ -4,7 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.db import create_db_and_tables
-from app.routes import jobs, scrape
+from app.routes import drafts, jobs, scrape
 
 
 @asynccontextmanager
@@ -31,3 +31,4 @@ def health() -> dict:
 
 app.include_router(jobs.router)
 app.include_router(scrape.router)
+app.include_router(drafts.router)
