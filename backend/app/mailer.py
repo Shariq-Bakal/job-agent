@@ -117,9 +117,26 @@ def counted_statuses() -> list[ApplicationStatus]:
 
 
 def sent_today(session: Session) -> int:
-    return session.exec(select(func.count()).select_from(Application).where(
+    """New emails + follow-ups sent today: both count toward DAILY_LIMIT."""
+    new_emails = session.exec(select(func.count()).select_from(Application).where(
         Application.sent_at >= start_of_today(),
         Application.status.in_(counted_statuses()))).one()
+    follow_ups = session.exec(select(func.count()).select_from(Application).where(
+        Application.follow_up_sent_at >= start_of_today())).one()
+    return new_emails + follow_ups
+
+
+def bounce_rate(session: Session) -> tuple[float, int, int]:
+    """(rate, bounced, sent) for the last 24 hours. Bounces arrive by IMAP a bit later
+    (bounced_at) or straight away when Gmail refuses the address (status bounced)."""
+    since = datetime.now(timezone.utc) - timedelta(hours=24)
+    sent = session.exec(select(func.count()).select_from(Application).where(
+        Application.sent_at >= since,
+        Application.status != ApplicationStatus.dry_run)).one()
+    bounced = session.exec(select(func.count()).select_from(Application).where(
+        Application.bounced_at >= since)).one()
+    total = max(sent, bounced)
+    return (bounced / total if total else 0.0), bounced, sent
 
 
 def sent_today_to_domain(session: Session, domain: str) -> int:
@@ -153,10 +170,12 @@ class SendStatus:
     running: bool = False
     dry_run: bool = True
     sent: int = 0
+    followups_sent: int = 0
     bounced: int = 0
     skipped: list = field(default_factory=list)   # [{"job_id", "email", "reason"}]
     errors: list = field(default_factory=list)
     stopped_reason: str | None = None
+    auth_failed: bool = False          # Gmail refused the login: the scheduler pauses sending
     current_email: str | None = None
     started_at: datetime | None = None
     finished_at: datetime | None = None
@@ -194,25 +213,28 @@ def latest_v2(session: Session, job_id: int) -> EmailDraft | None:
                         .order_by(EmailDraft.id.desc())).first()
 
 
-def record(session: Session, job: Job, subject: str, app_status: ApplicationStatus) -> Application:
+def record(session: Session, job: Job, subject: str, app_status: ApplicationStatus,
+           message_id: str | None = None) -> Application:
     """Save an Application row and update the job."""
     now = datetime.now(timezone.utc)
     app = Application(job_id=job.id, email=job.email, subject=subject, sent_at=now,
-                      status=app_status)
+                      status=app_status, message_id=message_id)
     if app_status in (ApplicationStatus.sent, ApplicationStatus.dry_run):
         app.follow_up_on = now + timedelta(days=settings.FOLLOW_UP_DAYS)
     if app_status == ApplicationStatus.sent:
         job.status = JobStatus.sent
     elif app_status == ApplicationStatus.bounced:
         job.status = JobStatus.bounced
+        app.bounced_at = now
     # dry_run: the job stays "approved", so it is really sent once DRY_RUN=false.
     session.add_all([app, job])
     session.commit()
     return app
 
 
-def run_queue(smtp_factory=smtplib.SMTP, wait=None) -> None:
-    """Background task: send every approved job, respecting all limits."""
+def run_queue(smtp_factory=smtplib.SMTP, wait=None, followups: bool = False) -> None:
+    """Background task: send every approved job, respecting all limits.
+    followups=True (the scheduler): then send due follow-ups on the SAME connection."""
     wait = wait or stop_event.wait  # waits the delay, but wakes up at once on /send/stop
     mailer = None
     try:
@@ -221,6 +243,10 @@ def run_queue(smtp_factory=smtplib.SMTP, wait=None) -> None:
             mailer = Mailer(settings.GMAIL_ADDRESS, settings.GMAIL_APP_PASSWORD, smtp_factory)
         with db.new_session() as session:
             _send_all(session, mailer, wait)
+            if followups and status.stopped_reason is None:
+                from app import agent, followup  # imported here: followup imports this module
+                followup.send_followups(session, mailer, wait, agent.load_profile(),
+                                        wait_first=(status.sent + status.bounced) > 0)
     except Exception as exc:
         log.exception("Send queue crashed")
         status.stopped_reason = status.stopped_reason or f"{type(exc).__name__}: {exc}"
@@ -278,30 +304,39 @@ def _send_one(session: Session, job: Job, mailer: Mailer | None) -> str:
     if mailer is None:  # DRY_RUN
         print(f"\n[DRY RUN] would send to {job.email}\nSubject: {draft.subject}\n{draft.body}\n"
               f"Attachment: {settings.resume_file.name} (application/pdf)\n")
-        record(session, job, draft.subject, ApplicationStatus.dry_run)
+        record(session, job, draft.subject, ApplicationStatus.dry_run, msg["Message-ID"])
         status.sent += 1
         return "sent"
 
+    result = deliver(mailer, msg)
+    if result == "bounced":
+        record(session, job, draft.subject, ApplicationStatus.bounced, msg["Message-ID"])
+        status.bounced += 1
+    elif result == "sent":
+        record(session, job, draft.subject, ApplicationStatus.sent, msg["Message-ID"])
+        status.sent += 1
+        log.info("Sent to %s", job.email)
+    return result
+
+
+def deliver(mailer: Mailer, msg: EmailMessage) -> str:
+    """Send one message and turn Gmail's answer into: sent / bounced / network / stop.
+    Shared by new emails and follow-ups, so both follow the same safety rules."""
     try:
         mailer.send(msg)
     except smtplib.SMTPAuthenticationError:
+        status.auth_failed = True
         status.stopped_reason = "Gmail rejected the login. Check GMAIL_APP_PASSWORD (an app password)."
         return "stop"
     except smtplib.SMTPRecipientsRefused:
-        record(session, job, draft.subject, ApplicationStatus.bounced)
-        status.bounced += 1
         return "bounced"
     except smtplib.SMTPResponseException as exc:  # e.g. Gmail's own sending limit: stop to be safe
         status.stopped_reason = f"Gmail refused: {exc.smtp_code} {exc.smtp_error!r}"[:300]
         return "stop"
     except (smtplib.SMTPException, OSError) as exc:  # disconnects, timeouts, no internet
-        status.errors.append(f"{job.email}: {type(exc).__name__}: {exc}"[:300])
-        if mailer:
-            mailer.close()  # next send() reconnects
+        status.errors.append(f"{msg['To']}: {type(exc).__name__}: {exc}"[:300])
+        mailer.close()  # next send() reconnects
         return "network"
-    record(session, job, draft.subject, ApplicationStatus.sent)
-    status.sent += 1
-    log.info("Sent to %s", job.email)
     return "sent"
 
 

@@ -37,8 +37,8 @@ def test_one_job_from_post_to_application(client, session, monkeypatch, tmp_path
     job = session.exec(select(Job).where(Job.email == "careers@acme.com")).one()  # lowercased
     assert job.status == JobStatus.new and job.technology == "React" and job.min_years == 1
 
-    # --- 2. AI pipeline, both LLMs mocked (Qwen classifies + writes, Grok reviews) ---
-    answers = {"qwen": [CLASSIFY_OK, WRITE_OK], "grok": [REVIEW_OK]}
+    # --- 2. AI pipeline, both models mocked (writer classifies + writes, reviewer reviews) ---
+    answers = {"writer": [CLASSIFY_OK, WRITE_OK], "reviewer": [REVIEW_OK]}
     calls = []
 
     def fake_chat_json(provider, system, user, **kwargs):
@@ -51,7 +51,7 @@ def test_one_job_from_post_to_application(client, session, monkeypatch, tmp_path
     r = client.post(f"/jobs/{job.id}/draft")
     assert r.status_code == 200, r.text
     drafted = r.json()
-    assert calls == ["qwen", "qwen", "grok"]
+    assert calls == ["writer", "writer", "reviewer"]
     assert drafted["job"]["status"] == "drafted" and drafted["job"]["company"] == "Acme"
     assert drafted["v2"]["reviewer_score"] == 8 and drafted["feedback"]["needs_edit"] is False
 

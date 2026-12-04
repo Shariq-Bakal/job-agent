@@ -4,13 +4,15 @@ import os
 # test run can touch the real database file.
 os.environ["DATABASE_URL"] = "sqlite://"
 os.environ["DRY_RUN"] = "true"
+os.environ["RUN_SCHEDULER"] = "false"   # no background scheduler inside tests
+os.environ["AUTO_SEND"] = "false"
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import Session, SQLModel, create_engine
 from sqlmodel.pool import StaticPool
 
-from app import db, models  # noqa: F401  (models registers the tables)
+from app import db, models, notify  # noqa: F401  (models registers the tables)
 from app.main import app
 
 
@@ -40,3 +42,28 @@ def session(engine):
 def client(engine):
     # Like the real frontend: Host localhost + the X-Job-Agent header.
     return TestClient(app, base_url="http://localhost", headers={"X-Job-Agent": "1"})
+
+
+@pytest.fixture(autouse=True)
+def fresh_model_state(monkeypatch):
+    """A "WRITER_MODEL is gone" found in one test must not leak into the next."""
+    from app import llm
+    monkeypatch.setattr(llm, "_gone_models", {})
+
+
+@pytest.fixture(autouse=True)
+def notifications(monkeypatch):
+    """Every test: no real Telegram message, no desktop popup. Returns what WOULD be sent."""
+    sent = []
+    monkeypatch.setattr(notify.settings, "TELEGRAM_BOT_TOKEN", "")
+    monkeypatch.setattr(notify.settings, "DESKTOP_NOTIFICATIONS", False)
+    monkeypatch.setattr(notify, "_telegram", lambda text: pytest.fail("real Telegram call"))
+    monkeypatch.setattr(notify, "_desktop", lambda title, text: pytest.fail("real desktop popup"))
+    notify.recent.clear()
+    original = notify.notify
+
+    def record(title, text):
+        sent.append((title, text))
+        return original(title, text)
+    monkeypatch.setattr(notify, "notify", record)
+    return sent

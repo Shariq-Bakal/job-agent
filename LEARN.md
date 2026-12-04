@@ -414,11 +414,11 @@ run it sparingly (e.g. once a day).
 POST /jobs/7/draft
   └► run_pipeline(session, 7)
        load_profile()                         ← fail early if my_profile.json is missing
-       classify_post(post)       [Qwen]       → Classification (Pydantic) → junk guard
+       classify_post(post)       [writer]     → Classification (Pydantic) → junk guard
           not a job / too many years? → status=rejected, reject_reason="ai: …"  STOP
-       write_email(job, profile) [Qwen]       → Draft V1 {subject, body}
-       review_email(V1)          [Grok]       → Review {score, issues, made_up_claims, V2}
-          (Grok down / no credits → same prompt to Qwen, model_used="qwen-fallback")
+       write_email(job, profile) [writer]     → Draft V1 {subject, body}
+       review_email(V1)          [reviewer]   → Review {score, issues, made_up_claims, V2}
+          (reviewer fails → same prompt to the writer, model_used="writer-fallback"; not on a 429)
        code_checks(V2)           [Python]     → ["Numbers not in your profile: 90", …]
           problems? → review_email(V1, problems)  ← reflection round 2, ONE retry
           still problems? → saved anyway, feedback.needs_edit = true
@@ -435,11 +435,11 @@ is the worst at spotting its mistakes.
 
 ## Why two different models?
 - **Different blind spots.** A model reviewing its own text tends to approve it. A different
-  model family (Qwen vs Grok) disagrees more often, which is what a reviewer is for.
-- **Cost and speed.** Qwen on Groq is fast and cheap, so it does the high-volume steps
-  (classify every post, write every draft). Grok does one review per draft.
-- **Resilience.** If xAI is down or out of credits, Qwen takes over the review
-  (`qwen-fallback`), so the pipeline never stops completely.
+  model family (Qwen writes, GPT-OSS reviews, both on Groq) disagrees more often, which is
+  what a reviewer is for.
+- **Cost.** Both run on Groq's free tier with one key (see Part I).
+- **Resilience.** If the reviewer fails (an outage, bad JSON), the writer takes over the review
+  (`writer-fallback`), so the pipeline doesn't stop. Such a draft is never auto-sent.
 
 ## Why `code_checks` exist even with AI
 LLMs are **probabilistic**: "never invent numbers" in a prompt is a request, not a guarantee.
@@ -484,11 +484,13 @@ problems), and click Approve. The AI saves you typing; you keep control.
 1. **`review_email`'s fallback**
    ```python
    try:
-       data = llm.chat_json("grok", system, user)
-       return _validate(Review, data), "grok:…"
-   except llm.LLMError:                      # missing key, 402, bad JSON, 3x 429…
-       data = llm.chat_json("qwen", system, user)
-       return _validate(Review, data), "qwen-fallback"
+       data = llm.chat_json("reviewer", system, user)
+       return _validate(Review, data), "reviewer:…"
+   except llm.LLMRateLimitError:             # 429 twice: don't hide it, try next run
+       raise
+   except llm.LLMError:                      # outage, bad JSON…
+       data = llm.chat_json("writer", system, user)
+       return _validate(Review, data), "writer-fallback"
    ```
    `model_used` is stored on the draft, so you can always see who reviewed it.
 2. **`code_checks`' number rule**
@@ -511,7 +513,7 @@ problems), and click Approve. The AI saves you typing; you keep control.
    503 with the key's name.
 4. *How do you test LLM code without calling the API?* Replace `llm.chat_json` (or
    `get_client`) with a fake that returns canned JSON or raises errors. The tests cover a 429
-   retry, Grok falling back to Qwen, bad JSON and a made-up "90%".
+   retry, the reviewer falling back to the writer, bad JSON and a made-up "90%".
 5. *What is a Pydantic `field_validator`?* A function that runs while data is being validated
    and can clean or reject a value. Here it turns junk roles into `None`.
 
@@ -616,7 +618,7 @@ twice is impossible.
    is why the check sits right after it and not inside it.
 2. **`POST /jobs`** (manual add): the same rule applies.
 3. **Draft route / batch:** `_run_pipeline()` refuses with a 409 **before** any AI call, so
-   no Groq/xAI money is spent. The "Re-run AI" button is disabled for these jobs.
+   no AI tokens are spent. The "Re-run AI" button is disabled for these jobs.
 4. **Mailer:** the last safety net (see above).
 
 `scripts/reject_old_script_jobs.py` was a one-time fix for jobs scraped before the import. It
@@ -942,13 +944,13 @@ to Careers@Acme.com"*.
    `draft_batch` selects the newest `new` job ids, and `run_batch` runs in the background.
 10. **`agent.run_pipeline(session, job_id)`** (guarded against running twice):
     - `load_profile()` reads `data/my_profile.json`.
-    - **`classify_post`**: `llm.chat_json("qwen", CLASSIFY_PROMPT, wrap_post(text))` →
+    - **`classify_post`**: `llm.chat_json("writer", CLASSIFY_PROMPT, wrap_post(text))` →
       `llm.chat` (retries 429 with 2/4/8 s) → `strip_think` → `parse_json`. The result goes
       into the `Classification` model, where `clean_field` removes junk.
     - `_apply_classification` sets `role="React Developer"`, `company="Acme"`,
       `location="Remote"`.
-    - **`write_email`** (Qwen) → `Draft` V1.
-    - **`review_email`** (Grok; on any `LLMError` → Qwen, `"qwen-fallback"`) → `Review` with
+    - **`write_email`** (writer) → `Draft` V1.
+    - **`review_email`** (reviewer; on an `LLMError` except 429 → writer, `"writer-fallback"`) → `Review` with
       a score, issues, made-up claims and V2.
     - **`code_checks`** on V2: word count, placeholders, every number in the profile or the
       post, spam words, GitHub link, "Resume attached". If there are problems, `review_email`
@@ -990,14 +992,14 @@ code.
 
 The new version is FastAPI with SQLite on the backend and Next.js on the frontend. Playwright
 collects LinkedIn posts, and pure, tested rule-based filters drop the wrong ones before any AI
-is involved. Then a reflection pipeline runs: Qwen on Groq writes a personal draft, Grok
-reviews it against my resume-only profile, and deterministic code checks reject any number
+is involved. Then a reflection pipeline runs on Groq's free tier: one model (Qwen) writes a
+personal draft, a different one (GPT-OSS) reviews it against my resume-only profile, and deterministic code checks reject any number
 that isn't in my resume. I approve every email by hand. The sender is DRY-RUN by default, uses
 one SMTP connection, and enforces daily and per-company limits with random delays.
 
 I measured performance on 50,000 seeded jobs. A composite index halved a filtered query, and
 removing an index that misled SQLite's planner sped up the tracker. Batching commits and
-enabling WAL took saving 200 posts from 41 seconds to 0.2. There are 212 tests, with every
+enabling WAL took saving 200 posts from 41 seconds to 0.2. There are 285 tests, with every
 external service mocked, plus an end-to-end test."
 
 ---
@@ -1021,10 +1023,11 @@ external service mocked, plus an end-to-end test."
 8. **How do you stop hallucinated claims?** A profile-only prompt, the reviewer's
    `made_up_claims`, a `code_checks` rule that every number must be in the profile, and human
    approval.
-9. **How do you handle rate limits?** Retry only 429s, timeouts and connection errors, with
-   2, 4 and 8 s backoff. Auth and credit errors fail at once.
-10. **What happens if Grok is down?** `review_email` catches `LLMError` and asks Qwen;
-    `model_used = "qwen-fallback"` is stored.
+9. **How do you handle rate limits?** On a 429, wait for `Retry-After` and retry once; a
+   second 429 leaves the job for the next run. Timeouts get 2, 4, 8 s backoff. Auth errors
+   fail at once.
+10. **What happens if the reviewer model is down?** `review_email` asks the writer model and
+    stores `model_used = "writer-fallback"`, and such a draft is never auto-sent.
 11. **Why must the app start without API keys?** Clients are created lazily. A missing key
     raises `LLMConfigError`, and the route returns 503 with the key's name.
 12. **How do you test without real services?** Fake OpenAI client, fake `smtplib.SMTP`, fake
@@ -1050,3 +1053,151 @@ external service mocked, plus an end-to-end test."
 20. **Why are there server and client components in Next.js?** Server components render on
     the server with no state. Pages with buttons, polling and forms use `"use client"`. The
     `[id]` page wraps `useParams` in `<Suspense>` because Next 16 pre-renders a static shell.
+
+---
+
+# Part H: automatic mode (`automation.py`, `followup.py`, `inbox.py`, `notify.py`)
+
+## New files
+- `backend/app/automation.py`: the cycle, the auto-send quality gate, the safety pauses, the
+  daily summary and the scheduler. `python -m app.automation --run-once` runs one cycle.
+- `backend/app/followup.py`: one follow-up per recruiter, in the same email thread.
+- `backend/app/inbox.py`: reads Gmail over IMAP, matches replies, labels them, writes answer drafts.
+- `backend/app/notify.py`: Telegram, or a desktop notification.
+- `backend/app/routes/automation.py`, `backend/app/routes/replies.py`, `frontend/components/AutomationPanel.js`,
+  `frontend/app/replies/page.js`.
+- Tests: `test_automation.py`, `test_followup.py`, `test_inbox.py` (52 tests, all with fakes).
+
+## One cycle
+```
+scrape → filters → draft (writer) + review (reviewer) → quality gate → check replies → send + follow-ups
+```
+Replies are checked **before** sending. If a recruiter answered an hour ago, their follow-up
+must not go out in this run.
+
+## Why APScheduler and not a systemd timer
+The Dashboard needs an on/off switch, a "Run now" button and the next run time. APScheduler
+lives inside the FastAPI process, so each of those is a function call (`pause_job`,
+`resume_job`, `job.next_run_time`). With systemd, the web app would need permission to control
+a system service. The trade-off: runs only happen while the backend is running.
+Node comparison: like `node-cron` running inside your Express server.
+
+## The lock: only one cycle at a time
+`_cycle_lock = threading.Lock()` and `acquire(blocking=False)`: if a cycle is still running
+(100 emails with 45–120 s gaps can take longer than 2 hours!), the next one is **skipped**,
+not queued. Each step runs inside its own `try/except`, so a crash in scraping still lets
+replies be checked. The error is saved on the `AutomationRun` row, and the next scheduled run
+simply tries again.
+
+## The auto-send quality gate (`auto_send_decision`)
+A job is auto-approved only if **all** of these are true. Otherwise it becomes `needs_review`
+with the reasons, and you decide.
+1. `code_checks()` found no problems (numbers, placeholders, spam words, GitHub link, length).
+2. The reviewer model did the review (not the writer fallback).
+3. The reviewer's score ≥ `MIN_REVIEW_SCORE` (8). This is its score for the **first** draft, so a
+   weak first draft is never sent, even after the rewrite.
+4. The reviewer listed no made-up claims.
+
+## Follow-ups and email threads
+Every email has a unique `Message-ID` header. We now store it on the `Application`. A
+follow-up sets `In-Reply-To: <that id>` and `References: <that id>`, and that's what makes
+Gmail (and the recruiter's mail app) show it **in the same thread**. A fixed template is
+used (no AI, so nothing can be made up), with no attachment. It's counted in `sent_today()`,
+so new emails + follow-ups ≤ 100 a day. "Maximum 1": `follow_up_sent_at` must be empty.
+Node comparison: nodemailer's `inReplyTo` and `references` options.
+
+## Reply tracking (IMAP)
+SMTP sends mail; **IMAP reads** a mailbox. `select("INBOX", readonly=True)` means nothing is
+marked as read. Matching, from most to least certain:
+1. The reply's `In-Reply-To` / `References` contain one of our Message-IDs.
+2. A bounce (from `mailer-daemon`) quotes our Message-ID in its body.
+3. The sender is a recruiter we emailed (some mail apps drop the headers).
+
+Labels: plain rules for the sure cases (bounce sender, `Auto-Submitted` header, "out of
+office" subject), the AI for the rest. If the AI fails, the label is `unknown`, but the reply
+still stops the follow-up and you're notified. `Reply.message_id` is unique, so the same email
+is never processed twice. Answer drafts use only `my_profile.json`, and the same honesty
+check (numbers) runs on them. Node comparison: the `imapflow` package.
+
+## Safety stops
+Stored in the `AppState` table, so they survive a restart, and only **you** clear them with
+Resume:
+- LinkedIn shows `/login`, `/checkpoint` (its captcha/verify page) or `/authwall` → scraping paused.
+- Gmail refuses the login (SMTP or IMAP) → sending paused.
+- More than 5 % of the last 24 h of emails bounced → sending paused. Many bad addresses make
+  Gmail treat you as a spammer.
+You're notified once (not every 2 hours). The Telegram token is never written to the log,
+because the request URL contains it.
+
+## Adding columns to an existing database
+`create_all()` creates missing tables but never changes existing ones. `db.add_missing_columns()`
+compares each model with `PRAGMA table_info` and runs `ALTER TABLE ... ADD COLUMN` for new
+optional fields. It's a tiny version of what Alembic (or Prisma/Knex migrations in Node) does.
+
+## Interview questions
+- **How do you stop two runs overlapping?** A non-blocking lock. The second run is skipped and
+  logged; APScheduler also has `max_instances=1` and `coalesce=True`.
+- **How do you decide what's safe to send without a human?** Three independent signals must
+  agree: deterministic code checks, an AI reviewer's score, and the reviewer's made-up-claims
+  list. Anything else goes to a human queue.
+- **How do you match a reply to the email you sent?** The `Message-ID` / `In-Reply-To` /
+  `References` headers, with a fallback for bounces and missing headers.
+- **What protects your Gmail account?** Daily and per-company limits, random gaps, auto-pause on
+  auth errors and a bounce rate over 5 %, and DRY_RUN for testing.
+
+
+---
+
+# Part I: everything on Groq (free), with one key
+
+Earlier, drafts were reviewed by Grok on xAI, which needed a second, paid account. Now both
+roles run on **Groq's free tier** with one `GROQ_API_KEY`:
+
+| Role | Setting | Default | Does |
+|---|---|---|---|
+| writer | `WRITER_MODEL` | `qwen/qwen3.8-27b` | classifies posts, writes drafts, labels replies, drafts answers |
+| reviewer | `REVIEWER_MODEL` | `openai/gpt-oss-120b` | reviews drafts and rewrites them (V2) |
+
+- **Why still two different models?** A model reviewing its own text tends to agree with
+  itself. A different model family catches different mistakes.
+- **Why not `llama-3.3-70b-versatile`?** Groq shut it down for free and developer accounts on
+  16 Aug 2026, and recommends `openai/gpt-oss-120b` instead. If your account still has it, set
+  `REVIEWER_MODEL=llama-3.3-70b-versatile`.
+- The code now says `"writer"` and `"reviewer"` instead of `"qwen"` and `"grok"`, so the names
+  describe the job and not the vendor. A draft reviewed by the fallback is labelled
+  `writer-fallback` and is never auto-sent.
+
+## Rate limits (HTTP 429)
+The free tier limits requests and tokens per minute and per day. In `llm.chat()`:
+1. On the first 429, wait for Groq's `Retry-After` header (capped at 60 s, or 20 s if there's
+   no header), then retry **once**.
+2. On a second 429, raise `LLMRateLimitError`. Everyone above treats it as "later, not broken":
+   - the draft step **stops** for this run (no hammering) and the job stays `new`;
+   - the reviewer does **not** fall back to the writer (that would hide the problem);
+   - the inbox check rolls back that reply, so the next run processes it again;
+   - `POST /jobs/{id}/draft` answers 429 with the same message.
+
+Timeouts and connection errors still get the 2 s, 4 s, 8 s backoff.
+
+## Tokens per day
+Every Groq answer includes `usage` (prompt, completion and total tokens). `record_usage()`
+adds them to the row for (today, model) in the `TokenUsage` table with one atomic SQL
+statement: `INSERT ... ON CONFLICT (day, model) DO UPDATE SET total = total + ?`. Two threads
+can't lose an update that way. It runs inside `try/except`, because logging must never break a
+draft. `GET /usage` returns today per model plus the last 7 days, and the Dashboard shows it
+in "AI usage (Groq)". Node comparison: an upsert in Prisma, but done in one SQL statement.
+
+## Backup writer model
+Groq retires models often (a preview model like `qwen/qwen3.8-27b` can disappear quickly).
+If the writer model answers **404 `model_not_found`** or **400 `model_decommissioned`**,
+`llm.chat()` sends the same request again to `WRITER_FALLBACK_MODEL` (`openai/gpt-oss-20b`,
+a Production model). It also:
+- remembers the switch (`_gone_models`), so later calls go straight to the backup;
+- logs a loud `!!! WRITER_MODEL ... is unavailable` warning;
+- saves the warning in `AppState`. The Dashboard shows a yellow banner until you set a new
+  `WRITER_MODEL`.
+
+Other 400 errors (for example "context too long") do **not** switch models. The reviewer has
+no backup on purpose: if it's gone, its error says "Set REVIEWER_MODEL in backend/.env".
+Trade-off: while the backup is in use, writer and reviewer are both GPT-OSS models, so they
+are more alike than Qwen and GPT-OSS.

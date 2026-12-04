@@ -1,7 +1,8 @@
 # Job Agent
 
 Finds hiring posts on LinkedIn, filters out the wrong ones with plain rules, writes a
-personal email for each job with two LLMs (Qwen writes, Grok reviews), lets **you** approve
+personal email for each job with two AI models on Groq's free tier (one writes, a different one
+reviews), lets **you** approve
 every email, sends them safely through Gmail with your PDF resume, and tracks replies and
 follow-ups.
 
@@ -25,8 +26,9 @@ naming the missing setting.
 ## Before using it for real
 
 1. **Fill in `backend/.env`** (see `backend/.env.example`):
-   - `GROQ_API_KEY`, `QWEN_MODEL` from [console.groq.com](https://console.groq.com)
-   - `XAI_API_KEY`, `GROK_MODEL` from [console.x.ai](https://console.x.ai)
+   - `GROQ_API_KEY` from [console.groq.com](https://console.groq.com) (free). That's the only AI key.
+     `WRITER_MODEL` (default `qwen/qwen3.8-27b`) and `REVIEWER_MODEL` (default `openai/gpt-oss-120b`)
+     can be changed; check the [live model list](https://console.groq.com/docs/models).
    - `GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD`: a **new** Gmail app password (revoke the old one)
 2. **Put your resume** at `backend/data/Shariq-Firdous-Resume.pdf` and check
    `backend/data/my_profile.json`. These are the only facts the AI may claim.
@@ -51,7 +53,7 @@ naming the missing setting.
              filters.py (no AI): email? job seeker? TEN? senior? years? hiring? tech? location?
                  │ Job: new | rejected(reason)
                  ▼
-             agent.py: classify (Qwen) → write V1 (Qwen) → review → V2 (Grok, Qwen fallback)
+             agent.py: classify (writer) → write V1 (writer) → review → V2 (reviewer; writer fallback)
                        → code_checks (numbers must be in my_profile.json, no spam/placeholders)
                  │ Job: drafted, EmailDraft v1 + v2
                  ▼
@@ -69,32 +71,67 @@ naming the missing setting.
 | Folder | What's inside |
 |---|---|
 | `backend/app/` | `config`, `db`, `models`, `schemas`, `filters`, `scraper`, `llm`, `agent`, `mailer`, `security`, `timing`, `routes/` |
-| `backend/tests/` | 212 tests; LLMs, Gmail and LinkedIn are always mocked |
+| `backend/tests/` | 285 tests; LLMs, Gmail and LinkedIn are always mocked |
 | `backend/scripts/` | performance seeding and benchmarks (Part F), `import_old_sent.py` + `reject_old_script_jobs.py` (one-time imports/fixes for the old scripts' sent lists) |
-| `frontend/` | Dashboard, Jobs, Job detail, Tracker |
+| `frontend/` | Dashboard (with Automatic mode), Jobs, Job detail, Tracker, Replies |
 
 ## `.env` settings
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `DRY_RUN` | `true` | Print emails instead of sending. Nothing connects to Gmail. |
-| `DAILY_LIMIT` | `70` | Maximum emails per calendar day |
+| `DAILY_LIMIT` | `100` | Maximum emails per calendar day (new emails + follow-ups) |
 | `PER_DOMAIN_LIMIT` | `2` | Maximum per company domain per day (gmail/yahoo/outlook/hotmail excluded) |
 | `MIN_DELAY_SECONDS` / `MAX_DELAY_SECONDS` | `45` / `120` | Random wait between emails |
-| `FOLLOW_UP_DAYS` | `6` | `follow_up_on` = sent date + this |
+| `FOLLOW_UP_DAYS` | `5` | One follow-up this many days after the first email (if no reply) |
 | `MAX_YEARS_EXPERIENCE` | `3` | Jobs asking for more are rejected |
 | `ALLOWED_LOCATIONS` | empty | Comma list, e.g. `remote,bangalore`. Empty = anywhere |
 | `SCRAPE_SEARCHES` | 9 searches | Comma list of LinkedIn search terms |
+| `AUTO_SEND` | `false` | Automatic mode may send emails that pass every check (see below) |
+| `SCHEDULE_HOURS` | `2` | How often automatic mode runs |
+| `MAX_DRAFTS_PER_RUN` | `20` | AI drafts per run (caps AI cost) |
+| `MIN_REVIEW_SCORE` | `8` | Reviewer score needed to auto-send |
+| `WRITER_MODEL` / `REVIEWER_MODEL` | `qwen/qwen3.8-27b` / `openai/gpt-oss-120b` | Groq models (one key: `GROQ_API_KEY`) |
+| `WRITER_FALLBACK_MODEL` | `openai/gpt-oss-20b` | Used automatically if `WRITER_MODEL` is "not found" or "decommissioned" (yellow warning on the Dashboard) |
+| `MAX_BOUNCE_RATE` | `0.05` | Above 5 % bounces in 24 h, sending pauses |
+| `DAILY_SUMMARY_HOUR` | `21` | Daily summary at 9 PM (local time) |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | empty | Notifications by Telegram; otherwise a desktop notification |
 | `BROWSER_MODE` | `chrome_profile` | `chrome_profile` = installed Google Chrome + `data/chrome_profile`; `chromium` = Playwright Chromium + `data/browser_profile` |
 | `MAX_MINUTES_PER_SEARCH` | `2` | Per search; stops earlier after 30 s with nothing new |
 | `RESUME_PATH`, `PROFILE_PATH` | `data/...` | Relative to `backend/` |
 | `DATABASE_URL` | `backend/job_agent.db` | SQLite file |
 
+## Automatic mode
+
+Turn it on with the switch on the Dashboard (it starts **off**). The backend must be running.
+Every `SCHEDULE_HOURS` (2 h) it runs one cycle; "Run now" runs one at once. From a terminal:
+`cd backend && .venv/bin/python -m app.automation --run-once`.
+
+```
+scrape → filters → AI draft + AI review → check Gmail replies → auto-send + follow-ups
+```
+
+- **Auto-send** (only with `AUTO_SEND=true`; `DRY_RUN` still applies): a draft is sent without
+  your click only if the code checks pass **and** the reviewer model scored it ≥ 8/10 **and** it found no
+  made-up claims. Everything else becomes **needs_review** and waits for you.
+- **Follow-up:** one short email in the same thread after 5 days without a reply.
+- **Replies:** the inbox is read (read-only) over IMAP; replies are labelled and the
+  application is updated. For interviews and questions the AI writes an answer **draft** on
+  the Replies page. It is never sent without your click.
+- **Safety stops** (until you click Resume): a LinkedIn login or captcha page pauses scraping.
+  A Gmail login error, or more than 5 % bounces in 24 h, pauses sending. You are notified
+  by Telegram or a desktop notification. There is also a daily summary at 9 PM.
+- Gmail: turn on **IMAP** (Gmail settings → Forwarding and POP/IMAP) for reply tracking.
+
 ## Safety features
 
 - **DRY_RUN by default**, and a big yellow badge in the dashboard while it's on.
-- **Nothing is sent without your approval.** Only `POST /jobs/{id}/approve` can mark a job
-  approved, and only when a reviewed V2 exists.
+- **Nothing is sent without your approval, unless you turn on `AUTO_SEND`.** By default only
+  `POST /jobs/{id}/approve` marks a job approved, and only when a reviewed V2 exists. With
+  `AUTO_SEND=true`, automatic mode approves only drafts that pass the quality gate.
+  Answers to recruiter replies are always sent by you.
+- **Never the old script's recruiters:** 12,193 addresses the old scripts emailed are imported
+  and skipped everywhere (scraper, drafting, sending).
 - **Limits:** daily limit, per-company limit, random delays, and never the same address twice
   (checked in the database).
 - **Stops on danger:** a wrong Gmail password stops the run at once, 3 network errors in a
@@ -108,7 +145,7 @@ naming the missing setting.
 ## Tests and checks
 
 ```bash
-cd backend && .venv/bin/python -m pytest -q   # 212 tests
+cd backend && .venv/bin/python -m pytest -q   # 285 tests
 cd frontend && npm run lint && npm run build
 ```
 

@@ -64,7 +64,7 @@ def test_draft_route_refuses_old_recruiter_without_calling_ai(setup, client, ses
     r = client.post(f"/jobs/{job.id}/draft")
     assert r.status_code == 409
     assert "old script" in r.json()["detail"]
-    assert fake.calls == []  # no Groq / xAI money spent
+    assert fake.calls == []  # no AI calls (no tokens) spent
 
 
 # ---------- one-time fix ----------

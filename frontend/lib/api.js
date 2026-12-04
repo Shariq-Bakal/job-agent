@@ -58,3 +58,14 @@ export const getApplications = (dueFollowup, page, limit = 20) =>
   api(`/applications?page=${page}&limit=${limit}${dueFollowup ? "&due_followup=true" : ""}`);
 export const updateApplication = (id, changes) =>
   api(`/applications/${id}`, { method: "PATCH", body: changes });
+
+export const getAutomation = () => api("/automation");
+export const setAutomationEnabled = (enabled) =>
+  api("/automation/enabled", { method: "POST", body: { enabled } });
+export const runAutomationNow = () => api("/automation/run-now", { method: "POST" });
+export const resumeAutomation = (what) => api("/automation/resume", { method: "POST", body: { what } });
+
+export const getReplies = (page, limit = 20) => api(`/replies?page=${page}&limit=${limit}`);
+export const editReply = (id, subject, body) => api(`/replies/${id}`, { method: "PUT", body: { subject, body } });
+export const sendReply = (id) => api(`/replies/${id}/send`, { method: "POST" });
+export const getUsage = () => api("/usage");

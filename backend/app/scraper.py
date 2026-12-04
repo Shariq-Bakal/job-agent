@@ -30,7 +30,8 @@ log = logging.getLogger(__name__)
 
 LINKEDIN_FEED = "https://www.linkedin.com/feed/"
 LINKEDIN_LOGIN = "https://www.linkedin.com/login"
-LOGGED_OUT_MARKERS = ("/login", "/authwall", "/checkpoint", "/uas/login", "signup")
+# /checkpoint/challenge is where LinkedIn shows its captcha / "verify it's you" page.
+LOGGED_OUT_MARKERS = ("/login", "/authwall", "/checkpoint", "/uas/login", "signup", "captcha")
 
 # ---------- JavaScript that runs inside the LinkedIn page ----------
 
@@ -111,6 +112,7 @@ class ScrapeStatus:
     rejected: int = 0
     duplicates: int = 0
     error: str | None = None
+    blocked: bool = False   # LinkedIn showed a login / captcha page: the scheduler pauses scraping
     started_at: datetime | None = None
     finished_at: datetime | None = None
 
@@ -351,6 +353,10 @@ def run_scrape(searches: list[str], max_minutes: float | None = None, sleep=time
                         sleep(random.uniform(20, 60))  # gentle: 20-60 s between searches
             finally:
                 context.close()
+    except LoggedOutError as exc:
+        log.warning("Scrape stopped: %s", exc)
+        status.blocked = True
+        status.error = str(exc)
     except Exception as exc:  # shown in GET /scrape/status
         log.exception("Scrape failed")
         status.error = _friendly_error(exc)

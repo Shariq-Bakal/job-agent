@@ -5,7 +5,7 @@ import JobTable from "@/components/JobTable";
 import Pagination from "@/components/Pagination";
 import { getJobs } from "@/lib/api";
 
-const TABS = ["", "new", "drafted", "approved", "sent", "replied", "interview", "rejected", "bounced"];
+const TABS = ["", "new", "drafted", "needs_review", "approved", "sent", "replied", "interview", "rejected", "bounced"];
 const LIMIT = 20;
 
 export default function JobsPage() {
@@ -40,7 +40,7 @@ export default function JobsPage() {
         {TABS.map((t) => (
           <button key={t || "all"} onClick={() => chooseTab(t)}
             className={`rounded-full px-3 py-1 text-sm ${tab === t ? "bg-blue-600 text-white" : "bg-white border"}`}>
-            {t || "all"}
+            {t ? t.replaceAll("_", " ") : "all"}
           </button>
         ))}
       </div>

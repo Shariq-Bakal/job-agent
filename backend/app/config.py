@@ -37,11 +37,13 @@ class Settings(BaseSettings):
     # Database
     DATABASE_URL: str = f"sqlite:///{BACKEND_DIR / 'job_agent.db'}"
 
-    # LLMs
+    # AI: everything runs on Groq (free tier) with one key.
+    # Check live model ids: https://console.groq.com/docs/models (and /docs/deprecations)
     GROQ_API_KEY: str = ""
-    QWEN_MODEL: str = ""
-    XAI_API_KEY: str = ""
-    GROK_MODEL: str = ""
+    WRITER_MODEL: str = "qwen/qwen3.8-27b"       # classifies, writes drafts, labels replies
+    # Used automatically if WRITER_MODEL is "not found" or "decommissioned" (a Production model).
+    WRITER_FALLBACK_MODEL: str = "openai/gpt-oss-20b"
+    REVIEWER_MODEL: str = "openai/gpt-oss-120b"  # reviews drafts (a different model on purpose)
 
     # Email
     GMAIL_ADDRESS: str = ""
@@ -49,7 +51,7 @@ class Settings(BaseSettings):
 
     # Sending safety
     DRY_RUN: bool = True
-    DAILY_LIMIT: int = Field(default=70, ge=0, le=500)
+    DAILY_LIMIT: int = Field(default=100, ge=0, le=500)  # new emails + follow-ups
     PER_DOMAIN_LIMIT: int = Field(default=2, ge=1)
     MIN_DELAY_SECONDS: int = Field(default=45, ge=0)
     MAX_DELAY_SECONDS: int = Field(default=120, ge=0)
@@ -73,7 +75,26 @@ class Settings(BaseSettings):
 
     # Sending
     SENDER_NAME: str = ""
-    FOLLOW_UP_DAYS: int = Field(default=6, ge=1, le=60)
+    FOLLOW_UP_DAYS: int = Field(default=5, ge=1, le=60)  # one follow-up after this many days
+
+    # Automation (the scheduler in app/automation.py)
+    # AUTO_SEND=false: runs still scrape, draft and check replies, but never send by themselves.
+    AUTO_SEND: bool = False
+    RUN_SCHEDULER: bool = True          # tests turn this off
+    SCHEDULE_HOURS: float = Field(default=2, ge=0.25, le=24)
+    MAX_DRAFTS_PER_RUN: int = Field(default=20, ge=0, le=200)  # caps AI cost per run
+    MIN_REVIEW_SCORE: int = Field(default=8, ge=1, le=10)      # reviewer score needed to auto-send
+    MAX_BOUNCE_RATE: float = Field(default=0.05, ge=0, le=1)   # above this (24 h): stop sending
+    DAILY_SUMMARY_HOUR: int = Field(default=21, ge=0, le=23)   # 21 = 9 PM, your local time
+
+    # Reply tracking (Gmail IMAP, same app password as sending)
+    IMAP_HOST: str = "imap.gmail.com"
+    REPLY_LOOKBACK_DAYS: int = Field(default=14, ge=1, le=90)
+
+    # Notifications: Telegram if both are set, otherwise a desktop notification
+    TELEGRAM_BOT_TOKEN: str = ""
+    TELEGRAM_CHAT_ID: str = ""
+    DESKTOP_NOTIFICATIONS: bool = True
 
     @model_validator(mode="after")
     def _check_delays(self):

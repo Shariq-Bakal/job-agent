@@ -79,7 +79,11 @@ export default function JobDetail({ id }) {
         <StatusBadge status={job.status} />
         <span className="font-mono text-sm">{job.email}</span>
       </div>
-      {job.reject_reason && <p className="text-sm text-gray-600">Reject reason: {job.reject_reason}</p>}
+      {job.reject_reason && (
+        <p className="text-sm text-gray-600">
+          {job.status === "needs_review" ? "Not auto-sent because" : "Reject reason"}: {job.reject_reason}
+        </p>
+      )}
       <ErrorBox error={error} />
       {notice && <p className="rounded bg-green-50 p-2 text-sm text-green-800">{notice}</p>}
 
@@ -129,7 +133,7 @@ export default function JobDetail({ id }) {
             </>
           ) : <p className="text-sm text-gray-500">Added by hand, no post.</p>}
         </Column>
-        <Column title="V1: first draft (Qwen)">
+        <Column title="V1: first draft (writer model)">
           <DraftView draft={v1} />
         </Column>
         <Column title="Review + V2 (editable)">

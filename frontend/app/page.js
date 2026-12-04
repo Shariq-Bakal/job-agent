@@ -1,10 +1,13 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
+import AutomationPanel from "@/components/AutomationPanel";
 import Button from "@/components/Button";
 import { DryRunBadge, ErrorBox, Loading } from "@/components/Feedback";
 import StatCard from "@/components/StatCard";
+import UsagePanel from "@/components/UsagePanel";
 import {
-  getDraftBatchStatus, getScrapeStatus, getSendStatus, getStats,
+  getAutomation, getDraftBatchStatus, getScrapeStatus, getSendStatus, getStats, getUsage,
+  resumeAutomation, runAutomationNow, setAutomationEnabled,
   startDraftBatch, startScrape, startSending, stopSending,
 } from "@/lib/api";
 
@@ -15,14 +18,16 @@ export default function Dashboard() {
   const [scrape, setScrape] = useState(null);
   const [batch, setBatch] = useState(null);
   const [send, setSend] = useState(null);
+  const [auto, setAuto] = useState(null);
+  const [usage, setUsage] = useState(null);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(null); // which button is waiting for the server
 
-  // Load everything the dashboard shows (4 requests in parallel), then store it.
+  // Load everything the dashboard shows (6 requests in parallel), then store it.
   const refresh = useCallback(
     () => loadAll()
-      .then(({ s, sc, b, se }) => {
-        setStats(s); setScrape(sc); setBatch(b); setSend(se);
+      .then(({ s, sc, b, se, a, u }) => {
+        setStats(s); setScrape(sc); setBatch(b); setSend(se); setAuto(a); setUsage(u);
         setError(null);
       })
       .catch((e) => setError(e.message)),
@@ -34,7 +39,7 @@ export default function Dashboard() {
   }, [refresh]);
 
   // Poll every 3 s, but only while something is running in the background.
-  const anythingRunning = scrape?.running || batch?.running || send?.running;
+  const anythingRunning = scrape?.running || batch?.running || send?.running || auto?.running;
   useEffect(() => {
     if (!anythingRunning) return;
     const timer = setInterval(refresh, POLL_MS);
@@ -61,11 +66,23 @@ export default function Dashboard() {
     <div className="space-y-6">
       {stats && <DryRunBadge dryRun={stats.dry_run} />}
       <ErrorBox error={error} onRetry={refresh} />
+      {usage?.writer_fallback && (
+        <div className="rounded border border-yellow-400 bg-yellow-50 p-3 text-sm text-yellow-900">
+          <b>Writer model unavailable:</b> <code>{usage.writer_fallback.model}</code> ({usage.writer_fallback.reason}).
+          Using the backup <code>{usage.writer_fallback.fallback}</code> instead. Set a new
+          <code> WRITER_MODEL</code> in backend/.env and restart the backend.
+        </div>
+      )}
+
+      <AutomationPanel auto={auto} busy={busy}
+        onToggle={(on) => run("toggle", () => setAutomationEnabled(on))}
+        onRunNow={() => run("runnow", runAutomationNow)}
+        onResume={(what) => run(`resume-${what}`, () => resumeAutomation(what))} />
 
       {stats && (
         <div className="grid grid-cols-2 gap-4 md:grid-cols-5">
           <StatCard label="New jobs" value={counts.new} />
-          <StatCard label="Drafted" value={counts.drafted} hint="waiting for your review" />
+          <StatCard label="Drafted" value={(counts.drafted || 0) + (counts.needs_review || 0)} hint="waiting for your review" />
           <StatCard label="Approved" value={counts.approved} hint="ready to send" />
           <StatCard label="Sent today" value={stats.sent_today} hint={`limit ${stats.daily_limit}`} />
           <StatCard label="Follow-ups due" value={stats.followups_due} />
@@ -104,15 +121,17 @@ export default function Dashboard() {
           <SendProgress s={send} />
         </Panel>
       </div>
+
+      <UsagePanel usage={usage} />
     </div>
   );
 }
 
 async function loadAll() {
-  const [s, sc, b, se] = await Promise.all([
-    getStats(), getScrapeStatus(), getDraftBatchStatus(), getSendStatus(),
+  const [s, sc, b, se, a, u] = await Promise.all([
+    getStats(), getScrapeStatus(), getDraftBatchStatus(), getSendStatus(), getAutomation(), getUsage(),
   ]);
-  return { s, sc, b, se };
+  return { s, sc, b, se, a, u };
 }
 
 function Panel({ title, children }) {

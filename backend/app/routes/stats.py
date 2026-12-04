@@ -2,7 +2,7 @@
 from fastapi import APIRouter, Depends
 from sqlmodel import Session, func, select
 
-from app import db, mailer
+from app import db, llm, mailer
 from app.models import Application, Job, JobStatus
 from app.routes.applications import follow_up_filter
 
@@ -27,3 +27,9 @@ def stats(session: Session = Depends(db.get_session)):
         "followups_due": followups,
         "dry_run": mailer.settings.DRY_RUN,
     }
+
+
+@router.get("/usage")
+def usage(session: Session = Depends(db.get_session)):
+    """AI tokens used today (per model) and on each of the last 7 days."""
+    return llm.usage_summary(session)

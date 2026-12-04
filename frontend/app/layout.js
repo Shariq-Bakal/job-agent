@@ -10,6 +10,7 @@ const LINKS = [
   { href: "/", label: "Dashboard" },
   { href: "/jobs", label: "Jobs" },
   { href: "/tracker", label: "Tracker" },
+  { href: "/replies", label: "Replies" },
 ];
 
 export default function RootLayout({ children }) {

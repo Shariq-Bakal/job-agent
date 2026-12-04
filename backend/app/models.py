@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 from enum import Enum
 
-from sqlalchemy import Index
+from sqlalchemy import Index, UniqueConstraint
 from sqlmodel import Field, SQLModel
 
 
@@ -14,6 +14,7 @@ class JobStatus(str, Enum):
     new = "new"
     rejected = "rejected"
     drafted = "drafted"
+    needs_review = "needs_review"  # AUTO_SEND: the draft didn't pass the quality gate, you decide
     approved = "approved"
     sent = "sent"
     replied = "replied"
@@ -85,6 +86,12 @@ class Application(SQLModel, table=True):
     # made SQLite skip the much better sent_at index (6.2 ms -> 0.4 ms without it).
     status: ApplicationStatus = Field(default=ApplicationStatus.sent)
     notes: str | None = None
+    # Threading: replies and our follow-up point back to this Message-ID.
+    message_id: str | None = Field(default=None, index=True)
+    follow_up_sent_at: datetime | None = Field(default=None, index=True)  # max 1 follow-up
+    follow_up_message_id: str | None = Field(default=None, index=True)
+    replied_at: datetime | None = None    # any real reply stops follow-ups
+    bounced_at: datetime | None = None    # for the bounce-rate safety check
 
 
 class PreviouslyEmailed(SQLModel, table=True):
@@ -94,3 +101,53 @@ class PreviouslyEmailed(SQLModel, table=True):
     email: str = Field(primary_key=True)  # lowercased; primary key = no duplicates possible
     source: str = "old_script"
     imported_at: datetime = Field(default_factory=utcnow)
+
+
+class Reply(SQLModel, table=True):
+    """An email in your inbox that answers one of our emails (found by IMAP)."""
+    id: int | None = Field(default=None, primary_key=True)
+    application_id: int = Field(foreign_key="application.id", index=True)
+    message_id: str = Field(unique=True)   # the reply's own Message-ID: never processed twice
+    references: str | None = None          # for threading our answer
+    from_email: str
+    subject: str
+    body: str
+    received_at: datetime = Field(default_factory=utcnow)
+    label: str                              # interview / asks_question / rejected / auto_reply / bounce / unknown
+    # Our answer: written by the AI, NEVER sent automatically.
+    draft_subject: str | None = None
+    draft_body: str | None = None
+    draft_problems: str | None = None       # JSON list from the plain-Python checks
+    draft_status: str = "none"              # none / draft / sent / dry_run
+    answered_at: datetime | None = None
+
+
+class AutomationRun(SQLModel, table=True):
+    """One scheduler run (or a "Run now" click) and what it did."""
+    id: int | None = Field(default=None, primary_key=True)
+    trigger: str = "schedule"              # schedule / manual
+    started_at: datetime = Field(default_factory=utcnow, index=True)
+    finished_at: datetime | None = None
+    ok: bool | None = None                 # None while running
+    results: str = "{}"                    # JSON: what each step did
+    error: str | None = None
+
+
+class AppState(SQLModel, table=True):
+    """Small key/value settings changed from the Dashboard (they survive a restart):
+    scheduler on/off, and "paused" reasons set by the safety checks."""
+    key: str = Field(primary_key=True)
+    value: str | None = None
+
+
+class TokenUsage(SQLModel, table=True):
+    """AI tokens used per local day and model (one row each), shown on the Dashboard."""
+    __table_args__ = (UniqueConstraint("day", "model", name="uq_tokenusage_day_model"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    day: str = Field(index=True)            # "2026-12-04" in your local time
+    model: str
+    requests: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0

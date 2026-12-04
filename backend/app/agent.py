@@ -1,7 +1,8 @@
 """The AI pipeline with reflection:
 
-    classify_post (Qwen) -> write_email V1 (Qwen) -> review_email (Grok) -> V2
-    -> code_checks (plain Python) -> one more Grok try if V2 still has problems
+    classify_post (writer) -> write_email V1 (writer) -> review_email (reviewer) -> V2
+    -> code_checks (plain Python) -> one more reviewer try if V2 still has problems
+    (writer = WRITER_MODEL, reviewer = REVIEWER_MODEL, both on Groq)
 """
 import json
 import logging
@@ -181,7 +182,7 @@ Your improved version still failed these automatic checks. Fix ALL of them:
 # ---------- the three AI steps ----------
 
 def classify_post(post_text: str) -> Classification:
-    data = llm.chat_json("qwen", CLASSIFY_PROMPT, wrap_post(post_text[:4000]), temperature=0.0)
+    data = llm.chat_json("writer", CLASSIFY_PROMPT, wrap_post(post_text[:4000]), temperature=0.0)
     return _validate(Classification, data)
 
 
@@ -193,12 +194,14 @@ def _job_summary(job: Job) -> dict:
 def write_email(job: Job, profile: dict, post_text: str = "") -> Draft:
     user = (f"PROFILE:\n{json.dumps(profile, ensure_ascii=False)}\n\n"
             f"JOB:\n{json.dumps(_job_summary(job))}\n\nTHEIR POST:\n{wrap_post(post_text[:3000])}")
-    return _validate(Draft, llm.chat_json("qwen", WRITE_PROMPT, user, temperature=0.4))
+    return _validate(Draft, llm.chat_json("writer", WRITE_PROMPT, user, temperature=0.4))
 
 
 def review_email(draft: Draft, job: Job, profile: dict, problems: list[str] | None = None
                  ) -> tuple[Review, str]:
-    """Grok reviews. If Grok fails for any reason, Qwen reviews instead.
+    """The reviewer model reviews. If it fails (bad JSON, an outage), the writer model
+    reviews instead, but such a draft is never auto-sent. A rate limit (429) is NOT
+    covered up by the fallback: it goes up, and the job waits for the next run.
     Returns (review, model_used)."""
     system = REVIEW_PROMPT
     if problems:
@@ -207,12 +210,14 @@ def review_email(draft: Draft, job: Job, profile: dict, problems: list[str] | No
             f"JOB:\n{json.dumps(_job_summary(job))}\n\n"
             f"DRAFT SUBJECT: {draft.subject}\nDRAFT BODY:\n{draft.body}")
     try:
-        data = llm.chat_json("grok", system, user, temperature=0.2)
-        return _validate(Review, data), f"grok:{llm.model_name('grok')}"
+        data = llm.chat_json("reviewer", system, user, temperature=0.2)
+        return _validate(Review, data), f"reviewer:{llm.model_name('reviewer')}"
+    except llm.LLMRateLimitError:
+        raise
     except llm.LLMError as exc:
-        log.warning("Grok review failed (%s), falling back to Qwen", exc)
-        data = llm.chat_json("qwen", system, user, temperature=0.2)
-        return _validate(Review, data), "qwen-fallback"
+        log.warning("Reviewer failed (%s), falling back to the writer model", exc)
+        data = llm.chat_json("writer", system, user, temperature=0.2)
+        return _validate(Review, data), "writer-fallback"
 
 
 # ---------- plain-Python checks (no AI) ----------
@@ -338,7 +343,7 @@ def _save_drafts(session, job, v1: Draft, review: Review, model_used, feedback) 
     # Re-running replaces the old drafts.
     session.exec(delete(EmailDraft).where(EmailDraft.job_id == job.id))
     d1 = EmailDraft(job_id=job.id, version=1, subject=v1.subject, body=v1.body,
-                    model_used=f"qwen:{llm.model_name('qwen')}")
+                    model_used=f"writer:{llm.model_name('writer')}")
     d2 = EmailDraft(job_id=job.id, version=2, subject=review.improved_subject,
                     body=review.improved_body, reviewer_score=review.score,
                     reviewer_feedback=json.dumps(feedback), model_used=model_used)

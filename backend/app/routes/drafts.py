@@ -18,6 +18,8 @@ router = APIRouter(tags=["drafts"])
 
 def _http_error(exc: Exception) -> HTTPException:
     """Turn pipeline errors into clear HTTP errors."""
+    if isinstance(exc, llm.LLMRateLimitError):
+        return HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc))
     if isinstance(exc, (llm.LLMConfigError, agent.ProfileError)):
         return HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
     if isinstance(exc, agent.PipelineError):
@@ -68,7 +70,7 @@ def _problems_for(session: Session, draft: EmailDraft, job: Job | None) -> list[
 def approve_job(job_id: int, session: Session = Depends(db.get_session)):
     """Human in the loop: only approved jobs are ever sent."""
     job = get_job_or_404(session, job_id)
-    if job.status not in (JobStatus.drafted, JobStatus.approved):
+    if job.status not in (JobStatus.drafted, JobStatus.needs_review, JobStatus.approved):
         raise HTTPException(status.HTTP_409_CONFLICT,
                             detail=f"Only drafted jobs can be approved (this one is {job.status.value})")
     v2 = session.exec(select(EmailDraft).where(EmailDraft.job_id == job_id,
@@ -113,7 +115,8 @@ def run_batch(job_ids: list[int]) -> None:
                         batch_status.rejected += 1
                     else:
                         batch_status.drafted += 1
-                except (llm.LLMConfigError, agent.ProfileError) as exc:
+                except (llm.LLMConfigError, agent.ProfileError, llm.LLMRateLimitError) as exc:
+                    session.rollback()
                     batch_status.error = str(exc)  # every job would fail the same way
                     break
                 except PIPELINE_ERRORS as exc:

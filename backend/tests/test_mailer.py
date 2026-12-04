@@ -107,7 +107,7 @@ def test_real_send_uses_one_connection_and_records_followup(session, cfg, engine
     rows = apps(session)
     assert [r.status for r in rows] == [ApplicationStatus.sent] * 3
     gap = rows[0].follow_up_on - rows[0].sent_at
-    assert gap == timedelta(days=6)
+    assert gap == timedelta(days=5)  # FOLLOW_UP_DAYS default
     session.refresh(a)
     assert a.status == JobStatus.sent
 

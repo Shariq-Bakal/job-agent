@@ -5,8 +5,11 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from app import automation
+from app.config import settings
 from app.db import create_db_and_tables
-from app.routes import applications, drafts, jobs, scrape, send, stats
+from app.routes import applications, drafts, jobs, replies, scrape, send, stats
+from app.routes import automation as automation_routes
 from app.security import ALLOWED_HOSTS, ALLOWED_ORIGINS, APP_HEADER, LocalOnlyMiddleware
 from app.timing import TimingMiddleware
 
@@ -17,7 +20,10 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     create_db_and_tables()
+    if settings.RUN_SCHEDULER:
+        automation.start_scheduler()  # runs only while the switch on the Dashboard is ON
     yield
+    automation.stop_scheduler()
 
 
 app = FastAPI(title="Job Agent", lifespan=lifespan)
@@ -46,3 +52,5 @@ app.include_router(drafts.router)
 app.include_router(send.router)
 app.include_router(applications.router)
 app.include_router(stats.router)
+app.include_router(automation_routes.router)
+app.include_router(replies.router)

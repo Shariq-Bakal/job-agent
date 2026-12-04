@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
-from app.models import Application, ApplicationStatus, EmailDraft, Job, JobStatus, RawPost
+from app.models import Application, ApplicationStatus, EmailDraft, Job, JobStatus, RawPost, Reply
 
 
 # ---------- jobs ----------
@@ -95,3 +95,36 @@ class ApplicationList(BaseModel):
     total: int
     page: int
     limit: int
+
+
+# ---------- automation + replies ----------
+
+class EnableRequest(BaseModel):
+    enabled: bool
+
+
+class ResumeRequest(BaseModel):
+    what: Literal["scrape", "send"]
+
+
+class ReplyEdit(BaseModel):
+    subject: str = Field(min_length=2, max_length=200)
+    body: str = Field(min_length=10, max_length=5000)
+
+    @field_validator("subject")
+    @classmethod
+    def _one_line(cls, value: str) -> str:
+        return " ".join(value.split())
+
+
+class ReplyOut(BaseModel):
+    reply: Reply
+    problems: list[str]
+    to_email: str            # the recruiter we wrote to
+    role: str | None
+    company: str | None
+
+
+class ReplyList(BaseModel):
+    items: list[ReplyOut]
+    total: int

@@ -12,14 +12,36 @@ PROFILE = {
 }
 
 
-def completion(text: str):
-    """Looks like openai's ChatCompletion response."""
-    return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text))])
+def completion(text: str, usage=None):
+    """Looks like openai's ChatCompletion response (usage = token counts, optional)."""
+    return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text))],
+                           usage=usage)
 
 
-def rate_limit_error():
+def usage(prompt: int, completion_tokens: int):
+    return SimpleNamespace(prompt_tokens=prompt, completion_tokens=completion_tokens,
+                           total_tokens=prompt + completion_tokens)
+
+
+def rate_limit_error(retry_after: str | None = None):
     request = httpx2.Request("POST", "https://api.test/v1/chat/completions")
-    return openai.RateLimitError("slow down", response=httpx2.Response(429, request=request), body=None)
+    headers = {"retry-after": retry_after} if retry_after else {}
+    return openai.RateLimitError("slow down", body=None,
+                                 response=httpx2.Response(429, request=request, headers=headers))
+
+
+def model_not_found_error(model="qwen/old"):
+    request = httpx2.Request("POST", "https://api.test/v1/chat/completions")
+    message = f"The model `{model}` does not exist or you do not have access to it."
+    return openai.NotFoundError(message, response=httpx2.Response(404, request=request),
+                                body={"code": "model_not_found", "message": message})
+
+
+def model_decommissioned_error(model="qwen/old"):
+    request = httpx2.Request("POST", "https://api.test/v1/chat/completions")
+    message = f"The model `{model}` has been decommissioned and is no longer supported."
+    return openai.BadRequestError(message, response=httpx2.Response(400, request=request),
+                                  body={"code": "model_decommissioned", "message": message})
 
 
 def timeout_error():
@@ -34,8 +56,9 @@ def auth_error():
 class FakeClient:
     """Each create() call returns (or raises) the next item in `replies`."""
 
-    def __init__(self, replies):
+    def __init__(self, replies, usage=None):
         self.replies = list(replies)
+        self.usage = usage
         self.calls = []
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
 
@@ -46,7 +69,7 @@ class FakeClient:
             raise reply
         if isinstance(reply, dict):
             reply = json.dumps(reply)
-        return completion(reply)
+        return completion(reply, self.usage)
 
 
 # ---------- canned model answers ----------
