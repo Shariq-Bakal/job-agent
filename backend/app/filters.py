@@ -299,7 +299,7 @@ MY_STACK_RE = re.compile(
 ROLE_NOUN = (r"developer|engineer|sde|programmer|writer|nurse|doctor|gyn(?:a)?ecologist|"
              r"physician|surgeon|designer|analyst|executive|specialist|intern|consultant|"
              r"tester|scientist|accountant|teacher|recruiter|mentor|manager|associate|"
-             r"trainer|creator|commercial|stagiaire")
+             r"trainer|creator|commercial|stagiaire|trainee|apprentice")
 # "Hiring: Technical Writer | ...", "Position: Gynecologist", "looking for a React Developer"
 TITLE_AFTER_MARKER_RE = re.compile(
     r"(?:hiring(?:\s+for)?|looking\s+for|seeking|opening\s+for|vacancy(?:\s+for)?|position|"
@@ -312,6 +312,21 @@ TITLE_AFTER_MARKER_RE = re.compile(
 # With no clear title, the post itself must ask for a developer (tech words alone aren't enough:
 # "Knowledge of Python is a plus" could be any job).
 DEV_ROLE_WORD_RE = re.compile(r"\b(?:developers?|engineers?|sde(?:[- ]?\d)?|programmers?)\b", re.IGNORECASE)
+
+
+# Internships and trainee roles are KEPT (the candidate applies with 2+ years of experience).
+# A bare "Intern" / "Trainees" title says nothing about the job, so the rest of the post decides.
+INTERNSHIP_RE = re.compile(r"\b(?:intern(?:s|ship|ships)?|trainees?|apprentice(?:s|ship)?)\b", re.IGNORECASE)
+GENERIC_INTERN_TITLE_RE = re.compile(
+    r"^(?:(?:we(?:'| a)re\s+)?(?:now\s+)?hiring(?:\s+for)?\s*[:\-–|]?\s*(?:an?\s+)?)?"
+    r"(?:(?:paid|remote|summer|winter|tech|technical|it|full[- ]time)\s+)*"
+    r"(?:intern(?:s|ship|ships)?|trainees?|apprentices?)(?:\s+(?:position|role|opening)s?)?$",
+    re.IGNORECASE)
+
+
+def is_internship(text: str | None) -> bool:
+    """True for "Web Developer Intern", "MERN Trainee", "Internship - React"..."""
+    return bool(text and INTERNSHIP_RE.search(normalize_text(text)))
 
 
 def _strip_emoji(text: str) -> str:
@@ -357,7 +372,11 @@ def role_problem(text: str, role: str | None = None) -> str | None:
     - no clear title: no developer word at all -> rejected;
       wrong stack clearly outnumbers my stack -> rejected"""
     text = normalize_text(text)
-    titles = ([normalize_text(role)] if role else []) + find_titles(text)
+    role = normalize_text(role) if role else None
+    if role and GENERIC_INTERN_TITLE_RE.match(role.strip()):
+        role = None                 # "Intern" alone: let the post decide
+    titles = ([role] if role else []) + [
+        t for t in find_titles(text) if not GENERIC_INTERN_TITLE_RE.match(t.strip(" -–|"))]
     problems = [title_problem(t) for t in titles]
     if role and problems[0]:
         return problems[0]          # the AI read the title: trust it
@@ -367,7 +386,9 @@ def role_problem(text: str, role: str | None = None) -> str | None:
     if not ok_titles and problems:
         return problems[0]
     clean = strip_emails_and_urls(text)
-    if not ok_titles and not DEV_ROLE_WORD_RE.search(clean):
+    # "Hiring interns! Skills: React, Node" has no "developer" word but is clearly a dev internship
+    dev_internship = INTERNSHIP_RE.search(clean) and MY_TECH_RE.search(clean)
+    if not ok_titles and not DEV_ROLE_WORD_RE.search(clean) and not dev_internship:
         return "not a developer role (no developer title in the post)"
     # A generic title ("Developers", "Software Engineer") or none: is the stack mostly not mine?
     wrong = WRONG_STACK_RE.findall(clean)

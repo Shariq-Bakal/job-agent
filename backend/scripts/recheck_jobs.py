@@ -3,11 +3,18 @@
     cd backend && .venv/bin/python -m scripts.recheck_jobs            # rules + AI check
     cd backend && .venv/bin/python -m scripts.recheck_jobs --no-ai    # rules only (no tokens)
     cd backend && .venv/bin/python -m scripts.recheck_jobs --ids 30,178   # only these jobs
+    cd backend && .venv/bin/python -m scripts.recheck_jobs --rejected     # restore wrongly rejected jobs
 
 Layer 1: the rule filter (filters.evaluate_post + the AI-extracted role title if known).
 Layer 2: the AI relevance check (agent.classify_post) for jobs that pass layer 1.
 A job that fails is set to "rejected" with the reason ("recheck: ..."). Its drafts are kept.
 Nothing is ever sent.
+
+--rejected (rules only, no tokens): looks at jobs rejected by the RULES before the current
+filters (e.g. LinkedIn "bold" text that the old checks could not read). A job that now
+passes is set back to "new" so it goes through the AI check when it is drafted. Never
+restored: jobs the old scripts already emailed, jobs you rejected, jobs the AI rejected,
+and anything whose email is already contacted.
 """
 import logging
 import re
@@ -17,7 +24,7 @@ from dataclasses import dataclass
 
 from sqlmodel import select
 
-from app import agent, db, llm
+from app import agent, db, llm, old_sent
 from app.config import settings
 from app.filters import evaluate_post, role_problem
 from app.models import Job, JobStatus, RawPost
@@ -63,7 +70,7 @@ def recheck(use_ai: bool = True, ids: list[int] | None = None) -> dict:
             reason = result.reason or role_problem(text, job.role)
             if not reason and use_ai and text:
                 try:
-                    reason = agent._apply_classification(job, agent.classify_post(text))
+                    reason = agent.classify_and_check(job, text)
                 except llm.LLMError as exc:
                     session.rollback()
                     session.refresh(job)
@@ -81,9 +88,54 @@ def recheck(use_ai: bool = True, ids: list[int] | None = None) -> dict:
         return {"checked": len(jobs), "kept": kept, "rejected": rejected, "not_checked": not_checked}
 
 
+# Rejections that a rules-only re-check must never undo.
+KEEP_REJECTED = (old_sent.OLD_SCRIPT_REASON, "rejected by me", "ai:", "recheck:")
+
+
+def recheck_rejected() -> dict:
+    restored, still = [], Counter()
+    with db.new_session() as session:
+        jobs = session.exec(select(Job).where(Job.status == JobStatus.rejected).order_by(Job.id)).all()
+        jobs = [j for j in jobs if not (j.reject_reason or "").startswith(KEEP_REJECTED)]
+        for job in jobs:
+            raw = session.get(RawPost, job.raw_post_id) if job.raw_post_id else None
+            if not raw:
+                still["no saved post"] += 1
+                continue
+            result = evaluate_post(raw.text, settings, extra_text=f"{raw.author or ''} {raw.headline or ''}")
+            reason = result.reason or role_problem(raw.text, job.role)
+            if not reason and old_sent.emailed_by_old_script(session, job.email):
+                reason = old_sent.OLD_SCRIPT_REASON
+            if reason:
+                still[category(reason)] += 1
+                continue
+            before = job.reject_reason
+            job.status, job.reject_reason = JobStatus.new, None
+            session.add(job)
+            session.commit()
+            session.refresh(job)
+            restored.append((Row.of(job), before))
+        return {"checked": len(jobs), "restored": restored, "still": still}
+
+
+def main_rejected() -> None:
+    r = recheck_rejected()
+    print(f"Re-checked {r['checked']} rule-rejected job(s) (rules only): "
+          f"restored {len(r['restored'])}, still rejected {r['checked'] - len(r['restored'])}\n")
+    print("Still rejected, by reason:")
+    for reason, n in r["still"].most_common():
+        print(f"  {n:>3}  {reason}")
+    print("\nRestored to 'new' (please check these):")
+    for j, before in r["restored"]:
+        print(f"  #{j.id:<4} {j.role or '(no title yet)'} | {j.company or '?'} | {j.location or '?'}"
+              f"   (was: {before})")
+
+
 def main() -> None:
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
     db.create_db_and_tables()
+    if "--rejected" in sys.argv:
+        return main_rejected()
     ids = None
     if "--ids" in sys.argv:
         ids = [int(x) for x in sys.argv[sys.argv.index("--ids") + 1].split(",")]

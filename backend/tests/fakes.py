@@ -97,8 +97,10 @@ CLASSIFY_OK = {"is_real_job_post": True, "is_recruiter_or_company": True, "role"
                "reason": "Remote React developer role"}
 
 GOOD_BODY = ("Hi Asha,\nI saw your LinkedIn post about the React Developer role at Acme.\n"
+             "I have 2+ years of experience.\n"
              "- Built BlogCraft with 8 CRUD endpoints\n- ~75% route coverage with Jest\n"
-             "- Django REST APIs at work\nGitHub: github.com/test\nResume attached.\n"
+             "- Django REST APIs at work\nGitHub: github.com/test\nAvailable to join immediately.\n"
+             "Resume attached.\n"
              "Test Person\n+91 1234567890\nlinkedin.com/in/test")
 
 WRITE_OK = {"subject": "React Developer application", "body": GOOD_BODY.replace("~75% route", "route")}

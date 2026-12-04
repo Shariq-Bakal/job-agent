@@ -326,3 +326,39 @@ def test_title_in_a_hashtag_counts():
     assert f.split_hashtags("#SeniorFrontendEngineer #ReactJS") == "Senior Frontend Engineer React JS"
     post = "We're hiring: #FrontendEngineer 🚀 Remote. React, TypeScript. CV to jobs@acme.com"
     assert check(post).passed
+
+
+# ---------- internships are kept ----------
+
+@pytest.mark.parametrize("post", [
+    "We are hiring a Web Developer Intern (React). Remote. Send CV to jobs@acme.io",
+    "Hiring: MERN Stack Trainee\nWork from home. Apply: hr@acme.io",
+    "Internship opportunity! Hiring interns. Skills: React, Node.js. Remote. Mail hr@acme.io",
+    "Hiring: Intern\nStack: Python, Django. Remote. Apply at jobs@acme.io",
+    "We're hiring Software Development Interns (React). Remote. Email careers@acme.io",
+])
+def test_developer_internships_pass(post):
+    result = evaluate(post, allowed_locations=["remote", "work from home"])
+    assert result.passed, result.reason
+
+
+@pytest.mark.parametrize("post, reason", [
+    ("Hiring: HR Intern. Remote. Mail hr@acme.io", "not a developer role"),
+    ("Hiring: Marketing Intern. Python is a plus. Remote. Mail hr@acme.io", "not a developer role"),
+    ("Hiring interns for our office. Remote. Mail hr@acme.io", "not a developer role"),
+])
+def test_non_developer_internships_are_rejected(post, reason):
+    result = evaluate(post, allowed_locations=["remote"])
+    assert not result.passed and reason in result.reason
+
+
+def test_ai_role_intern_alone_lets_the_post_decide():
+    assert f.role_problem("Hiring! React and Node.js internship, remote.", role="Intern") is None
+
+
+@pytest.mark.parametrize("title, expected", [
+    ("Web Developer Intern", True), ("MERN Trainee", True), ("React Internship", True),
+    ("Frontend Developer", False), ("Internal Tools Developer", False),
+])
+def test_is_internship(title, expected):
+    assert f.is_internship(title) is expected

@@ -41,8 +41,13 @@ naming the missing setting.
    If it says "Not logged in", run `.venv/bin/python -m app.scraper --login` once and log in
    in the window that opens. Without Google Chrome, set `BROWSER_MODE=chromium`, run
    `backend/.venv/bin/playwright install chromium`, then `--login`.
-4. Use it in DRY RUN mode first. When the emails look right, set `DRY_RUN=false` and restart
-   the backend.
+4. Use it in DRY RUN mode first. To see exactly what a recruiter gets, send ONE real test
+   email (a real draft + your resume) to yourself. It works even with `DRY_RUN=true`, never
+   goes to a recruiter, asks before sending and saves nothing:
+   ```bash
+   cd backend && .venv/bin/python -m scripts.send_test_email --to you@example.com [--job 398]
+   ```
+   When the emails look right, set `DRY_RUN=false` and restart the backend.
 
 ## How it works
 
@@ -147,7 +152,7 @@ scrape → filters → AI draft + AI review → check Gmail replies → auto-sen
 ## Tests and checks
 
 ```bash
-cd backend && .venv/bin/python -m pytest -q   # 364 tests
+cd backend && .venv/bin/python -m pytest -q   # 408 tests
 cd frontend && npm run lint && npm run build
 ```
 

@@ -80,7 +80,7 @@ def test_code_checks_allows_numbers_from_their_post():
 
 
 @pytest.mark.parametrize("change, problem", [
-    (lambda b: b + " word" * 150, "words (max 150)"),
+    (lambda b: b + " word" * 100, "words (max 100)"),
     (lambda b: b.replace("Hi Asha", "Hi [Name]"), "placeholder"),
     (lambda b: b + "\nThis is urgent!", "Spam-like word"),
     (lambda b: b + "\nFree trial", "Spam-like word"),
@@ -382,18 +382,19 @@ def test_recent_drafts_show_writer_reviewer_and_tokens(setup, client):
     ("location_ok", "ai: location"),
 ])
 def test_ai_relevance_false_rejects_without_a_draft(setup, session, field, reason):
-    fake, job = setup(writer=[dict(CLASSIFY_OK, **{field: False}, reason="Technical writing job")])
+    no = dict(CLASSIFY_OK, **{field: False}, reason="Technical writing job")
+    fake, job = setup(writer=[no, no])
     result = agent.run_pipeline(session, job.id)
     assert result.rejected and job.status == JobStatus.rejected
     assert job.reject_reason.startswith(reason) and "Technical writing job" in job.reject_reason
-    assert [p for p, _ in fake.calls] == ["writer"]          # no draft, no review: tokens saved
+    assert [p for p, _ in fake.calls] == ["writer", "writer"]  # asked twice; no draft, no review
     assert session.exec(select(EmailDraft)).all() == []
 
 
 def test_missing_relevance_answer_means_no_draft(setup, session):
     old_style = {k: v for k, v in CLASSIFY_OK.items()
                  if k not in ("is_software_dev_role", "matches_my_stack", "location_ok")}
-    _, job = setup(writer=[old_style])
+    _, job = setup(writer=[old_style, old_style])
     assert agent.run_pipeline(session, job.id).rejected
 
 
@@ -415,3 +416,87 @@ def test_job_fits_candidate_is_saved_in_feedback(setup, session):
     _, job = setup(writer=[CLASSIFY_OK, WRITE_OK], reviewer=[dict(REVIEW_OK, job_fits_candidate=False)])
     result = agent.run_pipeline(session, job.id)
     assert json.loads(result.v2.reviewer_feedback)["job_fits_candidate"] is False
+
+
+# ---------- internships: apply honestly with 2+ years ----------
+
+@pytest.mark.parametrize("claim", ["I am a fresher", "As a recent graduate", "a final-year student",
+                                   "I have no prior experience"])
+def test_code_checks_block_false_experience_level(claim):
+    problems = agent.code_checks("subject", GOOD_BODY.replace("Hi Asha,", f"Hi Asha, {claim},"), PROFILE)
+    assert any("Wrong experience level" in p for p in problems), problems
+
+
+def test_internship_flag_is_sent_to_the_writer():
+    job = Job(role="Web Developer Intern", company="Acme")
+    assert agent._job_summary(job)["internship"] is True
+    assert "internship" not in agent._job_summary(Job(role="React Developer"))
+
+
+def test_prompts_tell_the_ai_to_keep_internships_and_be_honest():
+    assert "internships" in agent.CLASSIFY_PROMPT.lower()
+    assert "2+ years" in agent.WRITE_PROMPT and "grow with the team" in agent.WRITE_PROMPT
+    assert "internships count" in agent.REVIEW_PROMPT
+
+
+def test_one_bad_relevance_answer_does_not_reject_a_good_job(setup, session):
+    # Real case (#195): the model said is_software_dev_role=false while its reason said it fits.
+    slip = dict(CLASSIFY_OK, is_software_dev_role=False, reason="aligns with the candidate's stack")
+    fake, job = setup(writer=[slip, CLASSIFY_OK, WRITE_OK], reviewer=[REVIEW_OK])
+    result = agent.run_pipeline(session, job.id)
+    assert not result.rejected and job.status == JobStatus.drafted
+    assert [p for p, _ in fake.calls] == ["writer", "writer", "writer", "reviewer"]
+
+
+def test_not_a_real_post_is_not_asked_twice(setup, session):
+    fake, job = setup(writer=[dict(CLASSIFY_OK, is_real_job_post=False, short_reason="an ad")])
+    assert agent.run_pipeline(session, job.id).rejected
+    assert len(fake.calls) == 1
+
+
+# ---------- required lines and clean company names ----------
+
+@pytest.mark.parametrize("remove, problem", [
+    ("I have 2+ years of experience.\n", 'Missing "2+ years of experience"'),
+    ("Available to join immediately.\n", 'Missing "Available to join immediately."'),
+])
+def test_code_checks_require_years_and_availability(remove, problem):
+    assert problem in agent.code_checks("s", GOOD_BODY.replace(remove, ""), PROFILE)
+
+
+@pytest.mark.parametrize("raw, clean", [
+    ("Nexhopeithub.com", "Nexhopeithub"),
+    ("A & A Media Networks Pvt. Ltd. (Industrial Outlook)", "A & A Media Networks"),
+    ("Vastora Tech Pvt. Ltd", "Vastora Tech"),
+    ("Qubexion Private Limited", "Qubexion"),
+    ("Acme Inc.", "Acme"),
+    ("ExamLens", "ExamLens"),
+    ("Park Live Network Management", "Park Live Network Management"),
+])
+def test_clean_company(raw, clean):
+    assert agent.clean_company(raw) == clean
+
+
+def test_polish_cleans_company_and_adds_availability_but_keeps_urls():
+    subject, body = agent.polish("Application at Nexhopeithub.com",
+                                 "Role at Nexhopeithub.com and Foo Pvt Ltd.\nGitHub: github.com/x\n"
+                                 "Resume attached.\nMe", "Nexhopeithub.com")
+    assert subject == "Application at Nexhopeithub"
+    assert "Nexhopeithub.com" not in body and "Pvt" not in body and "Foo." in body
+    assert "github.com/x" in body
+    assert body.index("Available to join immediately.") < body.index("Resume attached.")
+
+
+def test_polish_does_not_add_availability_twice():
+    _, body = agent.polish("s", GOOD_BODY, "Acme")
+    assert body.count("Available to join immediately") == 1
+
+
+def test_pipeline_saves_the_polished_email(setup, session):
+    review = dict(REVIEW_OK, improved_body=GOOD_BODY.replace("Available to join immediately.\n", "")
+                  .replace("at Acme", "at Acme Pvt. Ltd."))
+    _, job = setup(writer=[CLASSIFY_OK, WRITE_OK], reviewer=[review])
+    job.company = "Acme Pvt. Ltd."
+    result = agent.run_pipeline(session, job.id)
+    assert "Available to join immediately." in result.v2.body and "Pvt" not in result.v2.body
+    assert json.loads(result.v2.reviewer_feedback)["code_check_problems"] == []

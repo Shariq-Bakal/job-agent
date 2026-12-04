@@ -1302,3 +1302,37 @@ the writer). Drafts made before this check have no such field, so they are never
 `python -m scripts.recheck_jobs` re-runs layers 1 and 2 on every job not sent yet (`--no-ai`
 for rules only, `--ids 30,178` for some jobs). On the first run 50 of 60 jobs were rejected,
 2 were wrong because of the bold-text bug, and 1 of those was restored.
+
+## Part L: internships, a second opinion, and restoring wrongly rejected jobs
+
+**Internships are kept.** `filters.is_internship()` spots "Intern", "Internship", "Trainee",
+"Apprentice". A bare title like "Hiring: Intern" says nothing about the job, so it is ignored
+and the rest of the post decides ("Intern - React, Node.js" passes, "HR Intern" is rejected).
+The writer gets `"internship": true` in the JOB data and must say honestly: *2+ years of
+experience, applying to join and grow with the team*. A code check (`FALSE_LEVEL_RE`) blocks
+"fresher", "recent graduate", "final-year student" in any email.
+
+**A second opinion before rejecting.** Small models sometimes contradict themselves: on a real
+post Qwen answered `is_software_dev_role: false` with the reason "aligns with the candidate's
+stack". `agent.classify_and_check()` asks once more when the AI says no for role / stack /
+location, and rejects only if both answers say no. Cost: one extra classify call (~700 tokens),
+only on rejections. *Interview line:* "LLM outputs are samples, not facts: for an irreversible
+decision I take two samples, like a retry, but for a wrong answer instead of a network error."
+
+**`recheck_jobs --rejected`** re-runs the rules (no AI, no tokens) on jobs rejected by older
+rules and sets the ones that now pass back to "new". It never undoes "emailed by old script",
+"rejected by me" or an AI rejection. *Node analogy:* a one-off migration script you run with
+`node scripts/x.js`, built on the same functions the app uses, so the rules can't drift.
+
+**Every email now says "2+ years of experience" and "Available to join immediately."** (both
+true in `my_profile.json`), in under ~90 words. Two layers: the prompts ask for them, and
+`code_checks` fails an email without them (which triggers the reviewer's fix round).
+`agent.polish()` runs in plain Python after the AI: it cleans the company name
+(`clean_company`: "Nexhopeithub.com" -> "Nexhopeithub", "Foo Pvt. Ltd. (Brand)" -> "Foo") and adds
+the availability line before "Resume attached." if the model forgot it. *Rule of thumb:* if a
+fix is a fixed string, do it in code, not with another (paid, unreliable) AI round.
+
+**`scripts/send_test_email`** sends ONE real email to yourself, even with DRY_RUN=true, using
+the same `build_message` + `deliver` as the real mailer (so the test is honest). Guard rails:
+refuses any address that belongs to a job or the old scripts' list, asks "y/N", and writes
+nothing to the database.

@@ -20,7 +20,7 @@ from sqlmodel import Session, delete, select
 
 from app import llm
 from app.config import settings
-from app.filters import detect_technologies
+from app.filters import detect_technologies, is_internship
 from app.models import EmailDraft, Job, JobStatus, RawPost
 from app.old_sent import emailed_by_old_script
 
@@ -152,6 +152,7 @@ CLASSIFY_PROMPT = """Extract job details from a LinkedIn post and check if it fi
 "min_years":int|null,"location":str|null,"technologies":[str],"short_reason":str,
 "is_software_dev_role":bool,"matches_my_stack":bool,"location_ok":bool,"reason":str}
 is_software_dev_role: a software DEVELOPER job (not writer, QA-only, DevOps-only, data/ML, design, sales, HR, medical...).
+Developer internships and trainee roles count as developer jobs.
 matches_my_stack: the MAIN required skills are in the candidate's stack (not mainly Java/.NET/PHP/Go/mobile...).
 location_ok: remote/WFH, or onsite/hybrid in Srinagar or Jammu & Kashmir (India), or not stated.
 reason: one short sentence. Use null when unknown; never guess.
@@ -159,17 +160,24 @@ reason: one short sentence. Use null when unknown; never guess.
 
 WRITE_PROMPT = """Write a short job application email for the candidate in PROFILE.
 - Only facts from PROFILE. Never invent numbers, tools or results.
-- Body under 130 words: greet them, mention their post and the role; 3 "- " bullets matching
-  the job's tech; the GitHub link; "Resume attached."; sign-off: name, phone, LinkedIn (one per line).
+- Body under 90 words: greet them, mention their post and the role; the exact words
+  "2+ years of experience"; 3 short "- " bullets matching the job's tech; the GitHub link;
+  then the line "Available to join immediately."; "Resume attached."; sign-off: name, phone,
+  LinkedIn (one per line).
+- Write the company name as in JOB (no ".com", "Pvt Ltd", "Private Limited").
 - Plain text. No placeholders, brackets, emojis or spam words.
+- If JOB has "internship":true, be honest: the candidate already has 2+ years of experience
+  and applies because they want to join and grow with the team. Never claim to be a student or fresher.
 JSON only: {"subject":str,"body":str}
 """ + UNTRUSTED_NOTE
 
 REVIEW_PROMPT = """Strictly review this job application email against JOB and PROFILE:
-mentions their post and role; under 130 words; no spam words; EVERY claim and number exists
+mentions their post and role; under 90 words; says "2+ years of experience"; no spam words; EVERY claim and number exists
 in PROFILE (list any that don't). job_fits_candidate: true only if JOB is a software developer
-role whose main skills match PROFILE. Then rewrite the email fixing every issue, keeping only
-true claims, the 3 bullets, the GitHub link, "Resume attached." and the sign-off.
+role (internships count) whose main skills match PROFILE. For an internship the email must say
+honestly that the candidate has 2+ years of experience and wants to join and grow with the team. Then rewrite the email fixing every issue, keeping only
+true claims, the 3 bullets, the GitHub link, the line "Available to join immediately.",
+"Resume attached." and the sign-off. Company name without ".com" / "Pvt Ltd".
 JSON only: {"score":1-10,"job_fits_candidate":bool,"issues":[str],"made_up_claims":[str],\
 "improved_subject":str,"improved_body":str}"""
 
@@ -184,7 +192,7 @@ Your improved version still failed these automatic checks. Fix ALL of them:
 CLASSIFY_POST_CHARS = 1500   # was 4000
 WRITE_POST_CHARS = 1000      # was 3000
 CONTACT_KEYS = ("name", "title", "phone", "linkedin", "github", "location", "years_experience",
-                "currently_employed")
+                "notice_period", "currently_employed")
 
 
 def trim_post(text: str, limit: int) -> str:
@@ -251,9 +259,53 @@ def classify_post(post_text: str) -> Classification:
     return _validate(Classification, data)
 
 
+# ---------- clean company names ----------
+
+LEGAL_SUFFIX_RE = re.compile(
+    r"[\s,]*\b(?:pvt\.?|private)\s*(?:ltd\.?|limited)(?!\w)|[\s,]*\b(?:ltd|llp|llc|inc|limited|"
+    r"corp(?:oration)?)\b\.?", re.IGNORECASE)
+DOMAIN_SUFFIX_RE = re.compile(r"(?<=\w)\.(?:com|in|io|co|ai|org|net|tech)\b(?!/|\.)", re.IGNORECASE)
+
+
+def clean_company(name: str | None) -> str | None:
+    """'A & A Media Networks Pvt. Ltd. (Industrial Outlook)' -> 'A & A Media Networks',
+    'Nexhopeithub.com' -> 'Nexhopeithub'."""
+    if not name:
+        return name
+    clean = re.sub(r"\s*\([^)]*\)", "", name)        # "(Industrial Outlook)"
+    clean = LEGAL_SUFFIX_RE.sub("", clean)
+    clean = DOMAIN_SUFFIX_RE.sub("", clean)
+    clean = " ".join(clean.split()).strip(" ,.-")
+    return clean or name
+
+
+AVAILABLE_LINE = "Available to join immediately."
+REQUIRED_PHRASES = {"2+ years of experience": re.compile(r"\b2\+\s*years of experience\b", re.IGNORECASE),
+                    AVAILABLE_LINE: re.compile(r"available to join immediately", re.IGNORECASE)}
+
+
+def polish(subject: str, body: str, company: str | None) -> tuple[str, str]:
+    """Small fixes in code, after the AI (cheaper and surer than another AI round):
+    - the company name without ".com" / "Pvt Ltd" noise
+    - "Available to join immediately." added before "Resume attached." if it is missing"""
+    clean = clean_company(company)
+    for raw in filter(None, {company, re.sub(r"\s*\([^)]*\)", "", company or "").strip()}):
+        if clean and raw != clean:
+            subject, body = subject.replace(raw, clean), body.replace(raw, clean)
+    subject = LEGAL_SUFFIX_RE.sub("", subject)
+    # "at Foo Pvt. Ltd. as" -> "at Foo as", but "at Foo Pvt Ltd." keeps the sentence's full stop
+    body = re.sub(r"(?<=[A-Za-z])[ ,]+(?:Pvt\.?|Private)\s*(?:Ltd|Limited)(?:\.(?=[ \t]*[a-z,]))?(?!\w)", "", body)
+    if not REQUIRED_PHRASES[AVAILABLE_LINE].search(body):
+        match = re.search(r"^.*resume attached.*$", body, re.IGNORECASE | re.MULTILINE)
+        if match:
+            body = body[:match.start()] + AVAILABLE_LINE + "\n" + body[match.start():]
+    return subject, body
+
+
 def _job_summary(job: Job) -> dict:
-    data = {"recipient_name": job.author_name, "role": job.role, "company": job.company,
-            "technologies": job.technology, "location": job.location}
+    data = {"recipient_name": job.author_name, "role": job.role, "company": clean_company(job.company),
+            "technologies": job.technology, "location": job.location,
+            "internship": is_internship(job.role)}
     return {k: v for k, v in data.items() if v}  # no "null"s to pay for
 
 
@@ -285,9 +337,14 @@ def review_email(draft: Draft, job: Job, profile: dict, problems: list[str] | No
 NUMBER_RE = re.compile(r"\d+(?:\.\d+)?")
 PLACEHOLDER_RE = re.compile(r"[\[\]{}<>]|\bTODO\b|\bXXX\b|your name|company name|\brole name\b",
                             re.IGNORECASE)
+# The candidate has 2+ years of experience: an email must never pretend otherwise
+# (an internship email included).
+FALSE_LEVEL_RE = re.compile(r"\bfreshers?\b|\brecent(?:ly)? graduat\w*|\bfinal[- ]year\b|"
+                            r"\bI am (?:a|currently a) student\b|\bno (?:prior |professional )?experience\b",
+                            re.IGNORECASE)
 SPAM_RE = re.compile(r"\bguarantee[sd]?\b|\burgent(?:ly)?\b|\bfree\b|100\s*%|\bact now\b|"
                      r"\brisk[- ]free\b|\bclick here\b|!!+", re.IGNORECASE)
-MAX_WORDS = 150
+MAX_WORDS = 100   # the prompt asks for ~90
 
 
 def _numbers(text: str) -> set[str]:
@@ -312,6 +369,12 @@ def code_checks(subject: str, body: str, profile: dict, allowed_text: str = "") 
     spam = SPAM_RE.search(re.sub(r"feel free", "", full, flags=re.IGNORECASE))
     if spam:
         problems.append(f"Spam-like word: {spam.group(0)!r}")
+    for phrase, pattern in REQUIRED_PHRASES.items():
+        if not pattern.search(body):
+            problems.append(f'Missing "{phrase}"')
+    level = FALSE_LEVEL_RE.search(full)
+    if level:
+        problems.append(f"Wrong experience level (you have 2+ years): {level.group(0)!r}")
     github = (profile.get("github") or "").lower()
     if github and github not in body.lower():
         problems.append("GitHub link is missing")
@@ -365,7 +428,7 @@ def _run_pipeline(session: Session, job_id: int) -> PipelineResult:
 
     with llm.track_tokens() as tokens:
         if post_text:
-            reason = _apply_classification(job, classify_post(post_text))
+            reason = classify_and_check(job, post_text)
             if reason:
                 job.status, job.reject_reason = JobStatus.rejected, reason
                 session.add(job)
@@ -376,10 +439,12 @@ def _run_pipeline(session: Session, job_id: int) -> PipelineResult:
         profile = profile_for(full_profile, job, post_text)   # after classify: technologies known
         v1, writer = write_email(job, profile, post_text)
         review, model_used = review_email(v1, job, profile, writer=writer)
+        _polish_review(review, job)
         # code_checks use the FULL profile: any true number is allowed.
         problems = code_checks(review.improved_subject, review.improved_body, full_profile, post_text)
         if problems:  # reflection, round 2: tell the reviewer exactly what is still wrong
             review, model_used = review_email(v1, job, profile, problems, writer=writer)
+            _polish_review(review, job)
             problems = code_checks(review.improved_subject, review.improved_body, full_profile, post_text)
 
     feedback = {"issues": review.issues, "made_up_claims": review.made_up_claims,
@@ -409,6 +474,28 @@ def _apply_classification(job: Job, c: Classification) -> str | None:
     if c.technologies:
         job.technology = ", ".join(c.technologies)[:200]
     return None
+
+
+def _polish_review(review: Review, job: Job) -> None:
+    review.improved_subject, review.improved_body = polish(
+        review.improved_subject, review.improved_body, job.company)
+
+
+RELEVANCE_REJECTS = ("ai: not a software developer role", "ai: not my stack", "ai: location")
+
+
+def classify_and_check(job: Job, post_text: str) -> str | None:
+    """Classify the post and apply it to the job. Returns a reject reason, or None.
+    A relevance "no" (role / stack / location) is asked a SECOND time and the job is only
+    rejected if both answers say no: one bad sample from a small model must not throw away
+    a good job (seen on a real post: is_software_dev_role=false, reason "aligns with the stack")."""
+    reason = _apply_classification(job, classify_post(post_text))
+    if reason and reason.startswith(RELEVANCE_REJECTS):
+        second = _apply_classification(job, classify_post(post_text))
+        if second is None:
+            log.info("Job %s: first relevance check said %r, second said OK: keeping it", job.id, reason)
+        return second
+    return reason
 
 
 def _save_drafts(session, job, v1: Draft, review: Review, model_used, feedback,
