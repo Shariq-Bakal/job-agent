@@ -1,15 +1,28 @@
-"""Talks to the AI models. Everything runs on Groq (free tier), with ONE key: GROQ_API_KEY.
-Two roles, each with its own model (set in .env):
-  - "writer"   (WRITER_MODEL)   classifies posts, writes drafts, labels replies
-  - "reviewer" (REVIEWER_MODEL) reviews drafts. A different model from the writer, so it
-                                doesn't simply agree with its own mistakes.
-Groq speaks the OpenAI API format, so the `openai` package is the client.
+"""Talks to the AI models: free tiers of Groq and Google Gemini.
+
+Both speak the OpenAI API format (Gemini through its OpenAI-compatible endpoint), so the
+`openai` package is the only client. Each ROLE has a fallback CHAIN of "provider:model":
+  - "writer"   (WRITER_MODELS)   classifies posts, writes drafts, labels replies
+  - "reviewer" (REVIEWER_MODELS) reviews drafts. Never the model that wrote the draft.
+
+For each request the chain is tried in order:
+  - 429 per-minute  -> wait (Retry-After, max 60 s) and retry the same model once;
+                       still limited -> try the next model for this request
+  - 429 daily limit -> model marked "exhausted until reset" (ModelLimit table), next model
+  - model gone (404 / decommissioned) -> marked for 7 days, next model
+  - no API key for the provider -> skipped
+If every model is exhausted: LLMExhaustedError (callers leave the job for the next run)
+and ONE notification per role until the earliest reset.
 """
+import contextvars
 import json
 import logging
 import re
 import time
-from datetime import datetime, timezone
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import openai
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -19,11 +32,19 @@ from app.config import settings
 
 log = logging.getLogger(__name__)
 
-GROQ_BASE_URL = "https://api.groq.com/openai/v1"
-ROLES = {"writer": "WRITER_MODEL", "reviewer": "REVIEWER_MODEL"}  # role -> model setting
+PROVIDERS = {
+    # provider: (base_url, api-key setting)
+    "groq": ("https://api.groq.com/openai/v1", "GROQ_API_KEY"),
+    "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai/", "GEMINI_API_KEY"),
+}
+ROLES = {"writer": "WRITER_MODELS", "reviewer": "REVIEWER_MODELS"}
+# Less hidden "thinking" = far fewer output tokens. Model-id prefix -> reasoning_effort.
+# (If a model refuses the setting, the request is retried without it.)
+REASONING = {"openai/gpt-oss": "low", "qwen/qwen3": "none", "gemini-3": "low"}
 BACKOFF_SECONDS = (2, 4, 8)          # timeouts / connection problems: waits before retry 1, 2, 3
-RATE_LIMIT_WAIT = 20                 # 429 without a Retry-After header: wait this long, once
+RATE_LIMIT_WAIT = 20                 # per-minute 429 without a Retry-After header
 MAX_RATE_LIMIT_WAIT = 60
+GONE_FOR = timedelta(days=7)         # a "not found" model is re-tried after this
 NETWORK_ERRORS = (openai.APITimeoutError, openai.APIConnectionError)
 
 
@@ -32,7 +53,7 @@ class LLMError(Exception):
 
 
 class LLMConfigError(LLMError):
-    """GROQ_API_KEY or a model name is missing in .env."""
+    """No API key / no usable model in .env."""
 
 
 class LLMFormatError(LLMError):
@@ -40,79 +61,56 @@ class LLMFormatError(LLMError):
 
 
 class LLMRateLimitError(LLMError):
-    """Groq said 429 twice in a row. The job is left for the next run."""
+    """Rate limited right now. The job is left for the next run."""
 
 
-_client: openai.OpenAI | None = None
+class LLMExhaustedError(LLMRateLimitError):
+    """Every model in the chain hit its daily limit."""
 
-# WRITER_MODEL was found to be gone (not found / decommissioned): {model id: reason}.
-# While the backend runs, the writer then goes straight to WRITER_FALLBACK_MODEL.
-_gone_models: dict[str, str] = {}
-WRITER_FALLBACK_STATE = "writer_fallback"   # AppState key, read by the Dashboard warning
-GONE_RE = re.compile(r"decommissioned|model_not_found|does not exist|not found|no longer supported",
-                     re.IGNORECASE)
+
+@dataclass
+class Answer:
+    text: str
+    model: str          # the "provider:model" that answered
+
+
+# ---------- clients + chains ----------
+
+_clients: dict[str, openai.OpenAI] = {}
+
+
+def chain(role: str) -> list[str]:
+    return settings.writer_models if role == "writer" else settings.reviewer_models
+
+
+def split_spec(spec: str) -> tuple[str, str]:
+    provider, _, model = spec.partition(":")
+    return provider, model
+
+
+def has_key(provider: str) -> bool:
+    return bool(getattr(settings, PROVIDERS[provider][1]))
+
+
+def get_client(provider: str) -> openai.OpenAI:
+    """One client per provider, created the first time it's needed (the app starts without keys)."""
+    base_url, key_name = PROVIDERS[provider]
+    api_key = getattr(settings, key_name)
+    if not api_key:
+        raise LLMConfigError(f"{key_name} is empty. Add it to backend/.env.")
+    if provider not in _clients:
+        # max_retries=0: we do our own retries so we can log and control them.
+        _clients[provider] = openai.OpenAI(base_url=base_url, api_key=api_key, timeout=60, max_retries=0)
+    return _clients[provider]
 
 
 def model_name(role: str) -> str:
-    """The model actually used for a role (the backup writer if WRITER_MODEL is gone)."""
-    model = getattr(settings, ROLES[role])
-    if role == "writer" and model in _gone_models and settings.WRITER_FALLBACK_MODEL:
-        return settings.WRITER_FALLBACK_MODEL
-    return model
-
-
-def is_model_gone(exc: Exception) -> bool:
-    """Groq answers 404 "model_not_found" for an unknown model and 400
-    "model_decommissioned" for a retired one."""
-    if not isinstance(exc, (openai.NotFoundError, openai.BadRequestError)):
-        return False
-    code = str((getattr(exc, "body", None) or {}).get("code", "")) if isinstance(
-        getattr(exc, "body", None), dict) else ""
-    return isinstance(exc, openai.NotFoundError) or bool(GONE_RE.search(f"{code} {exc}"))
-
-
-def switch_writer_to_fallback(model: str, exc: Exception) -> str:
-    """Remember that WRITER_MODEL is gone, warn loudly, return the backup model."""
-    fallback = settings.WRITER_FALLBACK_MODEL
-    reason = _short(exc)
-    _gone_models[model] = reason
-    log.warning("!!! WRITER_MODEL %s is unavailable (%s). Using WRITER_FALLBACK_MODEL %s instead. "
-                "Update WRITER_MODEL in backend/.env.", model, reason, fallback)
-    try:  # saved so the Dashboard can show a warning (also after a CLI run)
-        from app import db
-        from app.models import AppState
-        with db.new_session() as session:
-            row = session.get(AppState, WRITER_FALLBACK_STATE) or AppState(key=WRITER_FALLBACK_STATE)
-            row.value = json.dumps({"model": model, "fallback": fallback, "reason": reason,
-                                    "at": datetime.now(timezone.utc).isoformat()})
-            session.add(row)
-            session.commit()
-    except Exception as exc2:  # the warning must never stop the draft
-        log.warning("Could not save the writer fallback warning: %s", type(exc2).__name__)
-    return fallback
-
-
-def writer_fallback_warning(session: Session) -> dict | None:
-    """The Dashboard warning, only while WRITER_MODEL is still the model that failed."""
-    from app.models import AppState
-    row = session.get(AppState, WRITER_FALLBACK_STATE)
-    data = json.loads(row.value) if row and row.value else None
-    return data if data and data.get("model") == settings.WRITER_MODEL else None
-
-
-def get_client(role: str) -> openai.OpenAI:
-    """One client for both roles (same key, same URL), created the first time it's needed.
-    The app starts fine without a key; this is where a missing key is reported."""
-    global _client
-    if not settings.GROQ_API_KEY:
-        raise LLMConfigError("GROQ_API_KEY is empty. Add it to backend/.env (free at console.groq.com).")
-    if not model_name(role):
-        raise LLMConfigError(f"{ROLES[role]} is empty. Add a model id to backend/.env.")
-    if _client is None:
-        # max_retries=0: we do our own retries below so we can log and control them.
-        _client = openai.OpenAI(base_url=GROQ_BASE_URL, api_key=settings.GROQ_API_KEY,
-                                timeout=60, max_retries=0)
-    return _client
+    """The first model of the chain that is usable right now (for labels and the Dashboard)."""
+    limits = exhausted_models()
+    for spec in chain(role):
+        if spec not in limits and has_key(split_spec(spec)[0]):
+            return spec
+    return chain(role)[0] if chain(role) else ""
 
 
 # ---------- cleaning the answer ----------
@@ -145,99 +143,295 @@ def parse_json(text: str) -> dict:
     return data
 
 
-# ---------- calling the model ----------
+# ---------- telling 429s apart ----------
 
-def chat(role: str, system: str, user: str, json_mode: bool = True,
-         temperature: float = 0.3, sleep=time.sleep) -> str:
-    """Send one chat request.
-    429 (rate limit): wait (Retry-After, max 60 s) and retry ONCE; a second 429 raises
-    LLMRateLimitError so the caller leaves the job for the next run.
-    Timeouts / connection errors: retried with 2, 4, 8 s backoff."""
-    client = get_client(role)
-    model = model_name(role)
+DAILY_RE = re.compile(r"per[ _-]?day|PerDay|\bTPD\b|\bRPD\b|daily", re.IGNORECASE)
+MINUTE_RE = re.compile(r"per[ _-]?minute|PerMinute|\bTPM\b|\bRPM\b", re.IGNORECASE)
+WAIT_RE = re.compile(r"(?:try again|retry) in\s*(?:(\d+)h)?\s*(?:(\d+)m(?!s))?\s*(?:([\d.]+)s)?", re.IGNORECASE)
+GONE_RE = re.compile(r"decommissioned|model_not_found|does not exist|not found|no longer supported",
+                     re.IGNORECASE)
+
+
+def _error_text(exc: Exception) -> str:
+    body = getattr(exc, "body", None)
+    return f"{exc} {json.dumps(body) if body is not None else ''}"
+
+
+def retry_after(exc: Exception) -> float | None:
+    """Seconds the provider asked us to wait: Retry-After header, else 'try again in 1m2s'."""
+    response = getattr(exc, "response", None)
+    value = response.headers.get("retry-after") if response is not None else None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        pass
+    match = WAIT_RE.search(_error_text(exc))
+    if match and any(match.groups()):
+        h, m, s = (float(g) if g else 0.0 for g in match.groups())
+        return h * 3600 + m * 60 + s
+    return None
+
+
+def is_daily_limit(exc: Exception) -> bool:
+    """Neither provider documents the exact 429 text, so several signals are used:
+    'tokens per day (TPD)' (Groq), 'PerDay' quota ids (Gemini), or a very long wait."""
+    text = _error_text(exc)
+    if DAILY_RE.search(text):
+        return True
+    if MINUTE_RE.search(text):
+        return False
+    wait = retry_after(exc)
+    return wait is not None and wait > 600
+
+
+def is_model_gone(exc: Exception) -> bool:
+    """404 "model_not_found" for an unknown model, 400 "model_decommissioned" for a retired one."""
+    if isinstance(exc, openai.NotFoundError):
+        return True
+    return isinstance(exc, openai.BadRequestError) and bool(GONE_RE.search(_error_text(exc)))
+
+
+def reset_time(provider: str, exc: Exception) -> datetime:
+    """When a daily limit is expected to reset: what the provider said, else
+    Gemini = midnight Pacific time (documented), Groq = midnight UTC (an estimate).
+    A wrong guess only costs one more 429, which marks it again."""
+    now = datetime.now(timezone.utc)
+    wait = retry_after(exc)
+    if wait and wait > MAX_RATE_LIMIT_WAIT:
+        return now + timedelta(seconds=wait)
+    tz = ZoneInfo("America/Los_Angeles") if provider == "gemini" else timezone.utc
+    local = now.astimezone(tz)
+    midnight = (local + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return midnight.astimezone(timezone.utc)
+
+
+# ---------- exhausted models (saved, so the scheduler, CLI and Dashboard agree) ----------
+
+def exhausted_models() -> dict[str, dict]:
+    """{spec: {"until", "reason"}} for models that are still blocked. {} if the DB is unavailable."""
+    try:
+        from app import db
+        from app.models import ModelLimit
+        with db.new_session() as session:
+            rows = session.exec(select(ModelLimit).where(ModelLimit.until > datetime.now(timezone.utc))).all()
+            return {r.spec: {"until": r.until, "reason": r.reason} for r in rows}
+    except Exception as exc:
+        log.warning("Could not read model limits: %s", type(exc).__name__)
+        return {}
+
+
+def mark_exhausted(spec: str, until: datetime, reason: str) -> None:
+    log.warning("!!! Model %s is unavailable until %s UTC: %s", spec, until.strftime("%Y-%m-%d %H:%M"), reason)
+    try:
+        from app import db
+        from app.models import ModelLimit
+        with db.new_session() as session:
+            row = session.get(ModelLimit, spec) or ModelLimit(spec=spec, until=until, reason=reason)
+            row.until, row.reason, row.updated_at = until, reason[:300], datetime.now(timezone.utc)
+            session.add(row)
+            session.commit()
+    except Exception as exc:
+        log.warning("Could not save model limit: %s", type(exc).__name__)
+
+
+def notify_all_exhausted(role: str) -> None:
+    """ONE message per role until the earliest reset (not one per job or per run)."""
+    try:
+        from app import db, notify
+        from app.models import AppState
+        limits = exhausted_models()
+        resets = [v["until"] for s, v in limits.items() if s in chain(role)]
+        earliest = min(resets) if resets else datetime.now(timezone.utc)
+        key = f"all_exhausted_{role}"
+        with db.new_session() as session:
+            row = session.get(AppState, key)
+            if row and row.value and row.value >= datetime.now(timezone.utc).isoformat():
+                return  # already told you; that window hasn't ended yet
+            row = row or AppState(key=key)
+            row.value = earliest.replace(tzinfo=timezone.utc).isoformat() if earliest.tzinfo is None \
+                else earliest.isoformat()
+            session.add(row)
+            session.commit()
+        notify.notify("AI models exhausted",
+                      f"All {role} models hit their daily free limit. Drafting stops until about "
+                      f"{earliest.strftime('%H:%M')} UTC; remaining jobs wait for the next run. "
+                      f"Add more models to {ROLES[role]} (or GEMINI_API_KEY) to keep going.")
+    except Exception as exc:
+        log.warning("Could not send the 'all exhausted' notification: %s", type(exc).__name__)
+
+
+# ---------- calling the models ----------
+
+def complete(role: str, system: str, user: str, json_mode: bool = True, temperature: float = 0.3,
+             sleep=time.sleep, exclude: set[str] | frozenset = frozenset()) -> Answer:
+    """Ask the first usable model of the role's chain. See the module docstring for the rules."""
+    candidates = [s for s in chain(role) if s not in exclude]
+    if not candidates:
+        raise LLMConfigError(f"No {role} model left (the reviewer can't be the writer). "
+                             f"Add another model to {ROLES[role]} in backend/.env.")
+    limits = exhausted_models()
+    minute_limited, errors, no_key = [], [], []
+    for spec in candidates:
+        if spec in limits:
+            continue
+        provider, model = split_spec(spec)
+        if provider not in PROVIDERS:
+            errors.append(f"{spec}: unknown provider")
+            continue
+        if not has_key(provider):
+            no_key.append(PROVIDERS[provider][1])
+            continue
+        try:
+            text = _call_model(provider, model, spec, role, system, user, json_mode, temperature, sleep)
+            return Answer(strip_think(text), spec)
+        except _DailyLimit as exc:
+            mark_exhausted(spec, reset_time(provider, exc.cause), f"daily limit: {_short(exc.cause)}")
+        except _ModelGone as exc:
+            mark_exhausted(spec, datetime.now(timezone.utc) + GONE_FOR,
+                           f"model not available (update {ROLES[role]}): {_short(exc.cause)}")
+        except _MinuteLimit:
+            minute_limited.append(spec)
+        except LLMError as exc:  # auth error, server error, ... : try the next model
+            log.warning("Model %s failed (%s), trying the next one", spec, exc)
+            errors.append(f"{spec}: {exc}")
+
+    still_blocked = exhausted_models()
+    usable = [s for s in candidates if split_spec(s)[0] in PROVIDERS and has_key(split_spec(s)[0])]
+    if usable and all(s in still_blocked for s in usable):
+        notify_all_exhausted(role)
+        raise LLMExhaustedError(f"All {role} models are at their daily limit (or unavailable). "
+                                f"Remaining jobs wait for the next run.")
+    if minute_limited:
+        raise LLMRateLimitError(f"Rate limit (429) on {', '.join(minute_limited)}. "
+                                f"It will be tried again in the next run.")
+    if errors:
+        raise LLMError(errors[-1][:300])
+    keys = " or ".join(sorted(set(no_key)))
+    raise LLMConfigError(f"{keys} is empty. Add it to backend/.env (Groq is free at console.groq.com).")
+
+
+class _DailyLimit(Exception):
+    def __init__(self, cause):
+        self.cause = cause
+
+
+class _MinuteLimit(Exception):
+    pass
+
+
+class _ModelGone(Exception):
+    def __init__(self, cause):
+        self.cause = cause
+
+
+def _call_model(provider, model, spec, role, system, user, json_mode, temperature, sleep) -> str:
+    """One model: per-minute 429 -> wait + one retry; timeouts -> 2/4/8 s backoff."""
+    client = get_client(provider)
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
-    rate_limited = False
-    network_tries = 0
+    rate_limited, network_tries = False, 0
     while True:
         started = time.monotonic()
         try:
             text, usage = _create(client, model, messages, json_mode, temperature)
         except openai.RateLimitError as exc:
+            if is_daily_limit(exc):
+                raise _DailyLimit(exc) from exc
             if rate_limited:
-                log.warning("LLM rate limited twice role=%s model=%s: leaving it for the next run",
-                            role, model)
-                raise LLMRateLimitError(f"Groq rate limit (429) for {model}. "
-                                        f"It will be tried again in the next run.") from exc
+                log.warning("Model %s still rate limited after one retry", spec)
+                raise _MinuteLimit() from exc
             rate_limited = True
-            wait = retry_after(exc)
-            log.warning("LLM rate limited role=%s model=%s: waiting %ss, then one retry", role, model, wait)
+            asked = retry_after(exc)
+            wait = max(1.0, min(RATE_LIMIT_WAIT if asked is None else asked, MAX_RATE_LIMIT_WAIT))
+            log.warning("Model %s rate limited (per minute): waiting %ss, then one retry", spec, wait)
             sleep(wait)
         except NETWORK_ERRORS as exc:
             if network_tries == len(BACKOFF_SECONDS):
-                raise LLMError(f"{role} failed after {network_tries + 1} tries: {type(exc).__name__}") from exc
-            log.warning("LLM network error role=%s model=%s attempt=%d: %s",
-                        role, model, network_tries + 1, type(exc).__name__)
+                raise LLMError(f"{spec} failed after {network_tries + 1} tries: {type(exc).__name__}") from exc
+            log.warning("Model %s network error attempt=%d: %s", spec, network_tries + 1, type(exc).__name__)
             sleep(BACKOFF_SECONDS[network_tries])
             network_tries += 1
         except openai.OpenAIError as exc:
-            fallback = settings.WRITER_FALLBACK_MODEL
-            if role == "writer" and is_model_gone(exc) and fallback and model != fallback:
-                model = switch_writer_to_fallback(model, exc)
-                continue  # same request, backup model
-            log.warning("LLM failed role=%s model=%s: %s", role, model, type(exc).__name__)
             if is_model_gone(exc):
-                raise LLMConfigError(f"Model {model} is not available on Groq ({_short(exc)}). "
-                                     f"Set {ROLES[role]} in backend/.env.") from exc
-            raise LLMError(f"{role} error: {_short(exc)}") from exc
+                raise _ModelGone(exc) from exc
+            log.warning("Model %s failed: %s", spec, type(exc).__name__)
+            raise LLMError(f"{role} error ({spec}): {_short(exc)}") from exc
         else:
-            tokens = record_usage(model, usage)
-            log.info("LLM ok role=%s model=%s seconds=%.1f tokens=%s", role, model,
+            tokens = record_usage(spec, usage)
+            log.info("LLM ok role=%s model=%s seconds=%.1f tokens=%s", role, spec,
                      time.monotonic() - started, tokens)
-            return strip_think(text)
-
-
-def retry_after(exc: openai.RateLimitError) -> float:
-    """Seconds to wait: Groq's Retry-After header if it sent one (capped), else the default."""
-    response = getattr(exc, "response", None)
-    value = response.headers.get("retry-after") if response is not None else None
-    try:
-        return max(1.0, min(float(value), MAX_RATE_LIMIT_WAIT))
-    except (TypeError, ValueError):
-        return RATE_LIMIT_WAIT
+            return text
 
 
 def _create(client, model, messages, json_mode, temperature):
-    """Returns (text, usage). usage has prompt_tokens / completion_tokens / total_tokens."""
+    """Returns (text, usage). If the model rejects JSON mode or reasoning_effort (400),
+    ask once more without those extras."""
     kwargs = {"model": model, "messages": messages, "temperature": temperature}
     if json_mode:
         kwargs["response_format"] = {"type": "json_object"}
+    effort = next((v for prefix, v in REASONING.items() if model.startswith(prefix)), None)
+    if effort:
+        kwargs["reasoning_effort"] = effort
     try:
         response = client.chat.completions.create(**kwargs)
     except openai.BadRequestError as exc:
-        if not json_mode or is_model_gone(exc):
+        extras = [k for k in ("response_format", "reasoning_effort") if k in kwargs]
+        if not extras or is_model_gone(exc):
             raise
-        # Some models don't support JSON mode: ask again without it.
-        kwargs.pop("response_format")
+        for key in extras:
+            kwargs.pop(key)
         response = client.chat.completions.create(**kwargs)
     return response.choices[0].message.content or "", getattr(response, "usage", None)
 
 
-KEY_RE = re.compile(r"\b(?:sk|gsk|xai)[-_][A-Za-z0-9_\-*]{6,}")
+KEY_RE = re.compile(r"\b(?:sk|gsk|xai|AIza)[-_A-Za-z0-9*]{6,}")
 
 
 def _short(exc: Exception) -> str:
     """A short, safe error text for logs and the UI. Some providers echo part of
-    the API key in 401 messages, so anything that looks like a key is hidden."""
+    the API key in error messages, so anything that looks like a key is hidden."""
     status = getattr(exc, "status_code", None)
     message = KEY_RE.sub("[hidden key]", getattr(exc, "message", None) or str(exc))
     return f"HTTP {status}: {message[:200]}" if status else message[:200]
 
 
+def chat(role: str, system: str, user: str, **kwargs) -> str:
+    return complete(role, system, user, **kwargs).text
+
+
 def chat_json(role: str, system: str, user: str, **kwargs) -> dict:
-    return parse_json(chat(role, system, user, json_mode=True, **kwargs))
+    return parse_json(complete(role, system, user, json_mode=True, **kwargs).text)
 
 
-# ---------- token usage per day (shown on the Dashboard) ----------
+def chat_json_model(role: str, system: str, user: str, **kwargs) -> tuple[dict, str]:
+    """Like chat_json, plus WHICH model answered ("provider:model")."""
+    answer = complete(role, system, user, json_mode=True, **kwargs)
+    return parse_json(answer.text), answer.model
+
+
+# ---------- token usage ----------
+
+_tracker: contextvars.ContextVar = contextvars.ContextVar("token_tracker", default=None)
+
+
+@dataclass
+class TokenTracker:
+    calls: list = field(default_factory=list)   # (model, prompt, completion)
+
+    @property
+    def total(self) -> int:
+        return sum(p + c for _, p, c in self.calls)
+
+
+@contextmanager
+def track_tokens():
+    """Count the tokens of every AI call inside the `with` block (e.g. one draft)."""
+    tracker = TokenTracker()
+    token = _tracker.set(tracker)
+    try:
+        yield tracker
+    finally:
+        _tracker.reset(token)
+
 
 def today() -> str:
     return datetime.now().astimezone().date().isoformat()  # your local calendar day
@@ -250,6 +444,9 @@ def record_usage(model: str, usage) -> int | None:
     prompt = int(getattr(usage, "prompt_tokens", 0) or 0)
     completion = int(getattr(usage, "completion_tokens", 0) or 0)
     total = int(getattr(usage, "total_tokens", 0) or (prompt + completion))
+    tracker = _tracker.get()
+    if tracker is not None:
+        tracker.calls.append((model, prompt, completion))
     try:
         from app import db
         from app.models import TokenUsage
@@ -271,8 +468,27 @@ def record_usage(model: str, usage) -> int | None:
     return total
 
 
+def model_statuses() -> list[dict]:
+    """Every model in both chains with its state, for the Dashboard."""
+    limits = exhausted_models()
+    rows = []
+    for spec in dict.fromkeys(chain("writer") + chain("reviewer")):
+        provider = split_spec(spec)[0]
+        roles = [r for r in ROLES if spec in chain(r)]
+        if spec in limits:
+            state = "gone" if limits[spec]["reason"].startswith("model not available") else "exhausted"
+        elif provider not in PROVIDERS or not has_key(provider):
+            state = "no key"
+        else:
+            state = "ok"
+        rows.append({"spec": spec, "roles": roles, "state": state,
+                     "until": limits.get(spec, {}).get("until"),
+                     "reason": limits.get(spec, {}).get("reason")})
+    return rows
+
+
 def usage_summary(session: Session, days: int = 7) -> dict:
-    """Today's tokens per model, plus a total for each of the last `days` days."""
+    """Today's tokens per model, the last `days` days, and every model's state."""
     from app.models import TokenUsage
     rows = session.exec(select(TokenUsage).where(TokenUsage.day == today())
                         .order_by(TokenUsage.model)).all()
@@ -286,6 +502,6 @@ def usage_summary(session: Session, days: int = 7) -> dict:
         "today_total": sum(r.total_tokens for r in rows),
         "days": [{"day": d, "total_tokens": t or 0, "requests": n or 0} for d, t, n in per_day],
         "writer_model": model_name("writer"),
-        "reviewer_model": settings.REVIEWER_MODEL,
-        "writer_fallback": writer_fallback_warning(session),
+        "reviewer_model": model_name("reviewer"),
+        "models": model_statuses(),
     }

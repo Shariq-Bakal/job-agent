@@ -71,7 +71,8 @@ class EmailDraft(SQLModel, table=True):
     body: str
     reviewer_score: float | None = None
     reviewer_feedback: str | None = None
-    model_used: str | None = None
+    model_used: str | None = None          # "writer:groq:qwen/..." or "reviewer:gemini:..."
+    tokens_used: int | None = None         # V2 only: all AI tokens this draft cost
     created_at: datetime = Field(default_factory=utcnow)
 
 
@@ -151,3 +152,11 @@ class TokenUsage(SQLModel, table=True):
     prompt_tokens: int = 0
     completion_tokens: int = 0
     total_tokens: int = 0
+
+
+class ModelLimit(SQLModel, table=True):
+    """A model that hit its DAILY limit (or no longer exists): skipped until `until`."""
+    spec: str = Field(primary_key=True)    # "groq:qwen/qwen3.8-27b"
+    until: datetime
+    reason: str
+    updated_at: datetime = Field(default_factory=utcnow)

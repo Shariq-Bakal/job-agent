@@ -23,11 +23,27 @@ def usage(prompt: int, completion_tokens: int):
                            total_tokens=prompt + completion_tokens)
 
 
-def rate_limit_error(retry_after: str | None = None):
+def rate_limit_error(retry_after: str | None = None, message: str = "slow down", body=None):
     request = httpx2.Request("POST", "https://api.test/v1/chat/completions")
     headers = {"retry-after": retry_after} if retry_after else {}
-    return openai.RateLimitError("slow down", body=None,
+    return openai.RateLimitError(message, body=body,
                                  response=httpx2.Response(429, request=request, headers=headers))
+
+
+def install_llm(monkeypatch, fake):
+    """Replace llm.chat_json AND llm.chat_json_model with one fake(role, system, user, **kw).
+    The answering model is "groq:<role>-model"; if that one is excluded (the reviewer
+    may not be the writer) it's "groq:<role>-model-2"."""
+    from app import llm
+
+    def with_model(role, system, user, **kwargs):
+        data = fake(role, system, user, **kwargs)
+        spec = f"groq:{role}-model"
+        if spec in kwargs.get("exclude", ()):
+            spec += "-2"
+        return data, spec
+    monkeypatch.setattr(llm, "chat_json", fake)
+    monkeypatch.setattr(llm, "chat_json_model", with_model)
 
 
 def model_not_found_error(model="qwen/old"):
@@ -76,7 +92,9 @@ class FakeClient:
 
 CLASSIFY_OK = {"is_real_job_post": True, "is_recruiter_or_company": True, "role": "React Developer",
                "company": "Acme", "min_years": 1, "location": "Remote",
-               "technologies": ["React", "Node.js"], "short_reason": "Company hiring"}
+               "technologies": ["React", "Node.js"], "short_reason": "Company hiring",
+               "is_software_dev_role": True, "matches_my_stack": True, "location_ok": True,
+               "reason": "Remote React developer role"}
 
 GOOD_BODY = ("Hi Asha,\nI saw your LinkedIn post about the React Developer role at Acme.\n"
              "- Built BlogCraft with 8 CRUD endpoints\n- ~75% route coverage with Jest\n"
@@ -85,7 +103,7 @@ GOOD_BODY = ("Hi Asha,\nI saw your LinkedIn post about the React Developer role 
 
 WRITE_OK = {"subject": "React Developer application", "body": GOOD_BODY.replace("~75% route", "route")}
 
-REVIEW_OK = {"score": 8, "issues": ["could be shorter"], "made_up_claims": [],
+REVIEW_OK = {"score": 8, "job_fits_candidate": True, "issues": ["could be shorter"], "made_up_claims": [],
              "improved_subject": "Application: React Developer (your post)", "improved_body": GOOD_BODY}
 
 REVIEW_BAD = dict(REVIEW_OK, improved_body=GOOD_BODY.replace("8 CRUD", "90% faster, 8 CRUD"))

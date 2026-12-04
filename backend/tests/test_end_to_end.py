@@ -11,7 +11,7 @@ from sqlmodel import select
 
 from app import agent, llm, mailer, scraper
 from app.models import Job, JobStatus
-from tests.fakes import CLASSIFY_OK, PROFILE, REVIEW_OK, WRITE_OK
+from tests.fakes import install_llm, CLASSIFY_OK, PROFILE, REVIEW_OK, WRITE_OK
 
 POST = {
     "author": "Asha Rao", "headline": "Talent Partner at Acme",
@@ -44,7 +44,7 @@ def test_one_job_from_post_to_application(client, session, monkeypatch, tmp_path
     def fake_chat_json(provider, system, user, **kwargs):
         calls.append(provider)
         return answers[provider].pop(0)
-    monkeypatch.setattr(llm, "chat_json", fake_chat_json)
+    install_llm(monkeypatch, fake_chat_json)
     monkeypatch.setattr(llm, "model_name", lambda p: f"{p}-test")
     monkeypatch.setattr(agent, "load_profile", lambda: PROFILE)
 

@@ -11,7 +11,7 @@ from sqlmodel import select
 from app import agent, automation, llm, mailer, scraper
 from app.models import (Application, ApplicationStatus, AutomationRun, EmailDraft, Job, JobStatus,
                         RawPost, Reply)
-from tests.fakes import CLASSIFY_OK, PROFILE, REVIEW_OK, WRITE_OK
+from tests.fakes import install_llm, CLASSIFY_OK, PROFILE, REVIEW_OK, WRITE_OK
 from tests.test_agent import FakeLLM
 from tests.test_mailer import FakeSMTP, approved_job, cfg, factory  # noqa: F401  (cfg = fixture)
 from tests.test_scraper import GOOD, FakeClock, fake_page, mock_playwright
@@ -23,10 +23,11 @@ def no_wait(_seconds):
 
 # ---------- the auto-send quality gate ----------
 
-def v2(score=8, model="reviewer:reviewer-model", problems=(), claims=()):
+def v2(score=8, model="reviewer:groq:reviewer-model", problems=(), claims=(), fits=True):
     return EmailDraft(job_id=1, version=2, subject="s", body="b", reviewer_score=score, model_used=model,
                       reviewer_feedback=json.dumps({"code_check_problems": list(problems),
-                                                    "made_up_claims": list(claims)}))
+                                                    "made_up_claims": list(claims),
+                                                    "job_fits_candidate": fits}))
 
 
 @pytest.mark.parametrize("draft, ok, reason", [
@@ -81,7 +82,7 @@ def world(monkeypatch, session, cfg, engine):  # noqa: F811
 
     def make(page=None, reviews=(REVIEW_OK,)):
         mock_playwright(monkeypatch, page or fake_page([[GOOD]], url="https://www.linkedin.com/feed/"))
-        monkeypatch.setattr(llm, "chat_json", FakeLLM([CLASSIFY_OK, WRITE_OK] * 3, list(reviews) * 3))
+        install_llm(monkeypatch, FakeLLM([CLASSIFY_OK, WRITE_OK] * 3, list(reviews) * 3))
         return automation.Deps(smtp_factory=factory(), wait=no_wait, scrape_sleep=clock.sleep,
                                imap_factory=lambda host: pytest.fail("real IMAP connection"))
     return make
@@ -317,7 +318,7 @@ def test_rate_limit_leaves_jobs_for_the_next_run(world, session, monkeypatch):
     def rate_limited(role, system, user, **kwargs):
         calls.append(role)
         raise llm.LLMRateLimitError("Groq rate limit (429) for m. It will be tried again in the next run.")
-    monkeypatch.setattr(llm, "chat_json", rate_limited)
+    install_llm(monkeypatch, rate_limited)
     automation.run_cycle("schedule", deps)
     results = json.loads(last_run(session).results)
     assert "next run" in results["draft"]["rate_limited"]
@@ -325,3 +326,29 @@ def test_rate_limit_leaves_jobs_for_the_next_run(world, session, monkeypatch):
     session.expire_all()
     assert all(j.status == JobStatus.new for j in session.exec(select(Job)).all())
     assert last_run(session).ok is True                       # not a failure, just "later"
+
+
+
+def test_gate_refuses_a_draft_reviewed_by_its_own_writer():
+    v1 = EmailDraft(job_id=1, version=1, subject="s", body="b", model_used="writer:groq:openai/gpt-oss-20b")
+    ok, reasons = automation.auto_send_decision(v2(model="reviewer:groq:openai/gpt-oss-20b"), v1)
+    assert ok is False and any("same model" in r for r in reasons)
+    ok, _ = automation.auto_send_decision(v2(model="reviewer:groq:openai/gpt-oss-120b"), v1)
+    assert ok is True
+
+
+
+def test_gate_needs_the_reviewer_to_say_the_job_fits():
+    ok, reasons = automation.auto_send_decision(v2(score=10, fits=False))
+    assert ok is False and any("doesn't fit" in r for r in reasons)
+    old = EmailDraft(job_id=1, version=2, subject="s", body="b", reviewer_score=10,
+                     model_used="reviewer:groq:x", reviewer_feedback=json.dumps({}))
+    assert automation.auto_send_decision(old)[0] is False   # drafted before this check: never auto
+
+
+def test_technical_writer_scored_8_is_not_auto_sent(world, session):
+    """The real case: the email scored 8/10 but the job doesn't fit -> needs_review, not sent."""
+    automation.run_cycle("manual", world(reviews=[dict(REVIEW_OK, score=8, job_fits_candidate=False)]))
+    job = session.exec(select(Job)).one()
+    assert job.status == JobStatus.needs_review and "doesn't fit" in job.reject_reason
+    assert session.exec(select(Application)).all() == []

@@ -69,3 +69,4 @@ export const getReplies = (page, limit = 20) => api(`/replies?page=${page}&limit
 export const editReply = (id, subject, body) => api(`/replies/${id}`, { method: "PUT", body: { subject, body } });
 export const sendReply = (id) => api(`/replies/${id}/send`, { method: "POST" });
 export const getUsage = () => api("/usage");
+export const getRecentDrafts = (limit = 10) => api(`/drafts/recent?limit=${limit}`);

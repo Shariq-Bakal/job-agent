@@ -72,16 +72,25 @@ def pause(session: Session, key: str, reason: str, title: str, what_to_do: str) 
 
 # ---------- the auto-send quality gate ----------
 
-def auto_send_decision(v2: EmailDraft) -> tuple[bool, list[str]]:
+def _model_of(draft: EmailDraft | None) -> str | None:
+    """'reviewer:groq:openai/gpt-oss-120b' -> 'groq:openai/gpt-oss-120b'"""
+    return (draft.model_used or "").split(":", 1)[-1] if draft and draft.model_used else None
+
+
+def auto_send_decision(v2: EmailDraft, v1: EmailDraft | None = None) -> tuple[bool, list[str]]:
     """Send by itself only if ALL are true, else the job waits for you (needs_review):
-    code_checks passed, the REVIEWER model reviewed it (not the writer fallback), its score
-    >= MIN_REVIEW_SCORE, and it found no made-up claims."""
+    the reviewer says job_fits_candidate, code_checks passed, the REVIEWER chain reviewed it
+    (never its own writer), its score >= MIN_REVIEW_SCORE, and it found no made-up claims."""
     feedback = json.loads(v2.reviewer_feedback or "{}")
     reasons = []
+    if feedback.get("job_fits_candidate") is not True:
+        reasons.append("reviewer says the job doesn't fit the candidate")
     if feedback.get("code_check_problems"):
         reasons.append("code checks: " + "; ".join(feedback["code_check_problems"]))
     if not (v2.model_used or "").startswith("reviewer:"):
         reasons.append(f"not reviewed by the reviewer model ({v2.model_used})")
+    if v1 is not None and _model_of(v1) == _model_of(v2):
+        reasons.append(f"reviewed by the same model that wrote it ({_model_of(v2)})")
     if (v2.reviewer_score or 0) < settings.MIN_REVIEW_SCORE:
         reasons.append(f"reviewer score {v2.reviewer_score}/10 (needs {settings.MIN_REVIEW_SCORE})")
     if feedback.get("made_up_claims"):
@@ -89,8 +98,8 @@ def auto_send_decision(v2: EmailDraft) -> tuple[bool, list[str]]:
     return not reasons, reasons
 
 
-def apply_gate(session: Session, job: Job, v2: EmailDraft) -> str:
-    ok, reasons = auto_send_decision(v2)
+def apply_gate(session: Session, job: Job, v2: EmailDraft, v1: EmailDraft | None = None) -> str:
+    ok, reasons = auto_send_decision(v2, v1)
     if ok:
         job.status, job.reject_reason = JobStatus.approved, None
     else:
@@ -151,7 +160,7 @@ def step_draft(deps: Deps) -> dict:
                 continue
             counts["drafted"] += 1
             if settings.AUTO_SEND:
-                counts[apply_gate(session, result.job, result.v2)] += 1
+                counts[apply_gate(session, result.job, result.v2, result.v1)] += 1
     return counts
 
 

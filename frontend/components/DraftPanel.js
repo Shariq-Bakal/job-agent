@@ -20,7 +20,9 @@ export function ReviewPanel({ draft, subject, body, onSubject, onBody, problems,
     <div className="space-y-3">
       <div className="flex items-center gap-3">
         <span className="text-3xl font-bold">{draft.reviewer_score ?? "–"}/10</span>
-        <span className="text-xs text-gray-500">reviewed by {draft.model_used}</span>
+        <span className="text-xs text-gray-500">
+          reviewed by {draft.model_used}{draft.tokens_used ? ` · ${draft.tokens_used.toLocaleString()} tokens` : ""}
+        </span>
         {feedback.needs_edit && (
           <span className="rounded bg-red-100 px-2 py-0.5 text-xs font-semibold text-red-700">needs edit</span>
         )}

@@ -1,4 +1,5 @@
 """App settings, loaded from environment variables and backend/.env."""
+import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
@@ -8,6 +9,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BACKEND_DIR / "data"
+# Tests set JOB_AGENT_ENV_FILE="" so they NEVER read your real .env (keys, filters...).
+_ENV_FILE = os.environ.get("JOB_AGENT_ENV_FILE", str(BACKEND_DIR / ".env")) or None
 
 DEFAULT_SEARCHES = (
     "react hiring,node.js hiring,mern hiring,full stack developer hiring,"
@@ -21,6 +24,14 @@ def _split(value: str) -> list[str]:
     return [part.strip() for part in value.split(",") if part.strip()]
 
 
+def _spec(model: str) -> str:
+    """'qwen/qwen3.8-27b' -> 'groq:qwen/qwen3.8-27b' (no provider given = Groq)."""
+    provider, sep, name = model.partition(":")
+    if not sep or provider.lower() not in ("groq", "gemini"):
+        return f"groq:{model}"
+    return f"{provider.lower()}:{name}"
+
+
 def _resolve(path: str) -> Path:
     p = Path(path).expanduser()
     return p if p.is_absolute() else BACKEND_DIR / p
@@ -28,7 +39,7 @@ def _resolve(path: str) -> Path:
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=BACKEND_DIR / ".env",
+        env_file=_ENV_FILE,
         env_file_encoding="utf-8",
         extra="ignore",
         env_ignore_empty=True,  # "KEY=" in .env means "use the default"
@@ -37,13 +48,15 @@ class Settings(BaseSettings):
     # Database
     DATABASE_URL: str = f"sqlite:///{BACKEND_DIR / 'job_agent.db'}"
 
-    # AI: everything runs on Groq (free tier) with one key.
-    # Check live model ids: https://console.groq.com/docs/models (and /docs/deprecations)
+    # AI: free tiers of Groq and Google Gemini. Each role has a FALLBACK CHAIN of
+    # "provider:model", tried in order. A model that hits its daily limit is skipped until
+    # its limit resets. The reviewer always skips the model that wrote the draft.
+    # Live model lists: https://console.groq.com/docs/models, https://ai.google.dev/gemini-api/docs/models
     GROQ_API_KEY: str = ""
-    WRITER_MODEL: str = "qwen/qwen3.8-27b"       # classifies, writes drafts, labels replies
-    # Used automatically if WRITER_MODEL is "not found" or "decommissioned" (a Production model).
-    WRITER_FALLBACK_MODEL: str = "openai/gpt-oss-20b"
-    REVIEWER_MODEL: str = "openai/gpt-oss-120b"  # reviews drafts (a different model on purpose)
+    GEMINI_API_KEY: str = ""                    # optional: gemini:* models are skipped without it
+    WRITER_MODELS: str = "groq:qwen/qwen3.8-27b,groq:openai/gpt-oss-20b,gemini:gemini-3.8-flash"
+    REVIEWER_MODELS: str = ("groq:openai/gpt-oss-120b,gemini:gemini-3.8-flash,"
+                            "groq:openai/gpt-oss-20b,gemini:gemini-3.5-flash-lite")
 
     # Email
     GMAIL_ADDRESS: str = ""
@@ -60,8 +73,12 @@ class Settings(BaseSettings):
     RESUME_PATH: str = str(DATA_DIR / "Shariq-Firdous-Resume.pdf")
     PROFILE_PATH: str = str(DATA_DIR / "my_profile.json")
     MAX_YEARS_EXPERIENCE: int = Field(default=3, ge=0, le=40)
-    # Comma-separated, e.g. "Remote,Bangalore,Pune". Empty = allow everything.
-    ALLOWED_LOCATIONS: str = ""
+    # Words that make a job's location OK. A post naming ANOTHER city/country without one of
+    # these is rejected (onsite elsewhere). A post that doesn't say where is left to the AI.
+    # Empty = allow everything.
+    ALLOWED_LOCATIONS: str = "remote,work from home,wfh,srinagar,jammu,kashmir,j&k"
+    # My stack: told to the AI relevance check (only jobs whose MAIN skills are these).
+    MY_STACK: str = "MERN, React, Node.js, Full Stack, Frontend, Backend, Python, Django, Vue, JavaScript"
 
     # Scraping
     SCRAPE_SEARCHES: str = DEFAULT_SEARCHES
@@ -110,6 +127,14 @@ class Settings(BaseSettings):
     @property
     def searches(self) -> list[str]:
         return _split(self.SCRAPE_SEARCHES)
+
+    @property
+    def writer_models(self) -> list[str]:
+        return [_spec(m) for m in _split(self.WRITER_MODELS)]
+
+    @property
+    def reviewer_models(self) -> list[str]:
+        return [_spec(m) for m in _split(self.REVIEWER_MODELS)]
 
     @property
     def database_url(self) -> str:

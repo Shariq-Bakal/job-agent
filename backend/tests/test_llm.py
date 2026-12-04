@@ -1,22 +1,55 @@
-"""llm.py tests. The OpenAI client is always fake: no real API calls."""
+"""llm.py tests: the fallback chain, 429 handling, Gemini, token counting.
+The OpenAI client is always fake: no real API calls."""
+from datetime import datetime, timedelta, timezone
+
+import httpx2
+import openai
 import pytest
+from sqlmodel import select
 
 from app import llm
+from app.models import ModelLimit
 from tests.fakes import (FakeClient, auth_error, model_decommissioned_error, model_not_found_error,
                          rate_limit_error, timeout_error, usage)
 
+GROQ_TPD = ("Rate limit reached for model `writer-a` in organization `org_x` service tier `on_demand` "
+            "on tokens per day (TPD): Limit 200000, Used 199800, Requested 900. "
+            "Please try again in 1h2m3.5s.")
+GROQ_TPM = ("Rate limit reached for model `writer-a` on tokens per minute (TPM): Limit 8000, "
+            "Used 7900, Requested 700. Please try again in 4.2s.")
+GEMINI_RPD = {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "Quota exceeded",
+                        "details": [{"quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}}
+
+
+class Clients:
+    """One fake client per provider; every request is recorded as (provider, model)."""
+
+    def __init__(self, monkeypatch):
+        self.by_provider = {"groq": FakeClient([]), "gemini": FakeClient([])}
+        monkeypatch.setattr(llm, "get_client", lambda provider: self.by_provider[provider])
+
+    def replies(self, provider, *replies, usage=None):
+        self.by_provider[provider].replies.extend(replies)
+        self.by_provider[provider].usage = usage
+        return self
+
+    def models(self, provider="groq"):
+        return [c["model"] for c in self.by_provider[provider].calls]
+
 
 @pytest.fixture
-def fake(monkeypatch):
-    """Install a fake client for both providers; returns a setter for its replies."""
-    holder = {}
+def ai(monkeypatch, engine):
+    """Small chains, both keys set, a fake client per provider."""
+    for key, value in {"GROQ_API_KEY": "gsk_test", "GEMINI_API_KEY": "AIza-test",
+                       "WRITER_MODELS": "groq:writer-a,groq:writer-b,gemini:writer-c",
+                       "REVIEWER_MODELS": "groq:reviewer-a,gemini:reviewer-b,groq:writer-b"}.items():
+        monkeypatch.setattr(llm.settings, key, value)
+    return Clients(monkeypatch)
 
-    def install(replies):
-        holder["client"] = FakeClient(replies)
-        monkeypatch.setattr(llm, "get_client", lambda provider: holder["client"])
-        monkeypatch.setattr(llm, "model_name", lambda provider: f"{provider}-model")
-        return holder["client"]
-    return install
+
+def blocked(session):
+    session.expire_all()
+    return {r.spec: r for r in session.exec(select(ModelLimit)).all()}
 
 
 # ---------- strip_think / parse_json ----------
@@ -42,207 +75,261 @@ def test_parse_json_bad_raises(bad):
         llm.parse_json(bad)
 
 
-# ---------- chat: retries ----------
+# ---------- the chain ----------
 
-def test_429_waits_and_retries_once(fake):
-    client = fake([rate_limit_error(), '{"ok": true}'])
+def test_first_model_answers_and_says_which_one(ai):
+    ai.replies("groq", '{"ok": 1}')
+    data, model = llm.chat_json_model("writer", "s", "u")
+    assert data == {"ok": 1} and model == "groq:writer-a"
+    assert ai.models() == ["writer-a"]
+
+
+def test_per_minute_429_waits_and_retries_the_same_model(ai):
+    ai.replies("groq", rate_limit_error(message=GROQ_TPM), '{"ok": 1}')
     waits = []
-    assert llm.chat("writer", "sys", "user", sleep=waits.append) == '{"ok": true}'
-    assert waits == [llm.RATE_LIMIT_WAIT] and len(client.calls) == 2
+    assert llm.chat_json("writer", "s", "u", sleep=waits.append) == {"ok": 1}
+    assert waits == [4.2] and ai.models() == ["writer-a", "writer-a"]
 
 
-@pytest.mark.parametrize("header, wait", [("7", 7), ("600", 60), ("0", 1), ("soon", llm.RATE_LIMIT_WAIT)])
-def test_429_uses_retry_after_header_capped(fake, header, wait):
-    fake([rate_limit_error(retry_after=header), '{"ok": true}'])
+@pytest.mark.parametrize("header, wait", [("7", 7), ("600", 60), ("0", 1)])
+def test_per_minute_wait_uses_retry_after_capped(ai, header, wait):
+    ai.replies("groq", rate_limit_error(retry_after=header), '{"ok": 1}')
     waits = []
     llm.chat("writer", "s", "u", sleep=waits.append)
     assert waits == [wait]
 
 
-def test_second_429_gives_up_so_the_job_waits_for_the_next_run(fake):
-    client = fake([rate_limit_error(), rate_limit_error(), '{"never": "reached"}'])
+def test_per_minute_twice_moves_on_for_this_request_only(ai, session):
+    ai.replies("groq", rate_limit_error(), rate_limit_error(), '{"from": "b"}')
+    assert llm.chat_json("writer", "s", "u", sleep=lambda s: None) == {"from": "b"}
+    assert ai.models() == ["writer-a", "writer-a", "writer-b"]
+    assert blocked(session) == {}                     # NOT marked exhausted
+
+
+def test_per_minute_on_every_model_leaves_the_job_for_the_next_run(ai, session, monkeypatch):
+    monkeypatch.setattr(llm.settings, "WRITER_MODELS", "groq:writer-a")
+    ai.replies("groq", rate_limit_error(), rate_limit_error())
+    with pytest.raises(llm.LLMRateLimitError, match="next run") as info:
+        llm.chat("writer", "s", "u", sleep=lambda s: None)
+    assert not isinstance(info.value, llm.LLMExhaustedError)
+
+
+def test_daily_429_marks_the_model_exhausted_and_uses_the_next(ai, session):
+    ai.replies("groq", rate_limit_error(message=GROQ_TPD), '{"from": "b"}', '{"again": "b"}')
+    data, model = llm.chat_json_model("writer", "s", "u", sleep=lambda s: pytest.fail("no waiting"))
+    assert data == {"from": "b"} and model == "groq:writer-b"
+    limit = blocked(session)["groq:writer-a"]
+    until = limit.until.replace(tzinfo=timezone.utc)
+    assert timedelta(minutes=61) < until - datetime.now(timezone.utc) <= timedelta(minutes=63)  # "1h2m3.5s"
+    assert "daily limit" in limit.reason
+    llm.chat_json("writer", "s", "u")                 # next call skips writer-a entirely
+    assert ai.models() == ["writer-a", "writer-b", "writer-b"]
+
+
+def test_gemini_per_day_quota_resets_at_midnight_pacific(ai, session, monkeypatch):
+    monkeypatch.setattr(llm.settings, "WRITER_MODELS", "gemini:writer-c,groq:writer-a")
+    ai.replies("gemini", rate_limit_error(message="Quota exceeded", body=GEMINI_RPD))
+    ai.replies("groq", '{"ok": 1}')
+    llm.chat("writer", "s", "u")
+    until = blocked(session)["gemini:writer-c"].until.replace(tzinfo=timezone.utc)
+    pacific = until.astimezone(llm.ZoneInfo("America/Los_Angeles"))
+    assert (pacific.hour, pacific.minute) == (0, 0)
+
+
+def test_very_long_retry_after_counts_as_daily(ai, session):
+    ai.replies("groq", rate_limit_error(retry_after="5400"), '{"ok": 1}')
+    llm.chat("writer", "s", "u", sleep=lambda s: pytest.fail("no waiting"))
+    assert "groq:writer-a" in blocked(session)
+
+
+def test_all_exhausted_stops_and_notifies_once(ai, session, notifications):
+    ai.replies("groq", rate_limit_error(message=GROQ_TPD), rate_limit_error(message=GROQ_TPD))
+    ai.replies("gemini", rate_limit_error(body=GEMINI_RPD))
+    with pytest.raises(llm.LLMExhaustedError, match="All writer models are at their daily limit"):
+        llm.chat("writer", "s", "u")
+    assert [t for t, _ in notifications] == ["AI models exhausted"]
+    with pytest.raises(llm.LLMExhaustedError):        # next job: no calls, no 2nd message
+        llm.chat("writer", "s", "u")
+    assert len(ai.models("groq")) == 2 and len(ai.models("gemini")) == 1
+    assert len(notifications) == 1
+
+
+def test_exhausted_error_is_a_rate_limit_so_callers_leave_the_job(ai):
+    assert issubclass(llm.LLMExhaustedError, llm.LLMRateLimitError)
+
+
+def test_models_without_a_key_are_skipped(ai, monkeypatch, session, notifications):
+    monkeypatch.setattr(llm.settings, "GEMINI_API_KEY", "")
+    ai.replies("groq", rate_limit_error(message=GROQ_TPD), rate_limit_error(message=GROQ_TPD))
+    with pytest.raises(llm.LLMExhaustedError):       # every model WITH a key is exhausted
+        llm.chat("writer", "s", "u")
+    assert ai.models("gemini") == [] and len(notifications) == 1
+
+
+@pytest.mark.parametrize("error", [model_not_found_error, model_decommissioned_error])
+def test_gone_model_is_skipped_for_a_week(ai, session, caplog, error):
+    ai.replies("groq", error(), '{"ok": 1}')
+    _, model = llm.chat_json_model("writer", "s", "u")
+    assert model == "groq:writer-b"
+    limit = blocked(session)["groq:writer-a"]
+    assert limit.reason.startswith("model not available")
+    assert limit.until.replace(tzinfo=timezone.utc) - datetime.now(timezone.utc) > timedelta(days=6)
+    assert "!!! Model groq:writer-a is unavailable" in caplog.text
+    assert "response_format" in ai.by_provider["groq"].calls[1]   # not mistaken for a JSON-mode issue
+
+
+def test_other_errors_try_the_next_model(ai):
+    ai.replies("groq", auth_error(), '{"ok": 1}')
+    assert llm.chat_json("writer", "s", "u") == {"ok": 1}
+    assert ai.models() == ["writer-a", "writer-b"]
+
+
+def test_timeouts_are_retried_with_backoff_on_the_same_model(ai):
+    ai.replies("groq", timeout_error(), timeout_error(), '{"ok": 1}')
     waits = []
-    with pytest.raises(llm.LLMRateLimitError, match="next run"):
-        llm.chat("reviewer", "s", "u", sleep=waits.append)
-    assert waits == [llm.RATE_LIMIT_WAIT] and len(client.calls) == 2   # retried exactly once
+    assert llm.chat("writer", "s", "u", sleep=waits.append) == '{"ok": 1}'
+    assert waits == [2, 4] and ai.models() == ["writer-a"] * 3
 
 
-def test_timeouts_are_retried_with_backoff(fake):
-    client = fake([timeout_error(), timeout_error(), '{"ok": true}'])
-    waits = []
-    assert llm.chat("writer", "s", "u", sleep=waits.append) == '{"ok": true}'
-    assert waits == [2, 4] and len(client.calls) == 3
+# ---------- the reviewer is never the writer ----------
+
+def test_reviewer_skips_the_model_that_wrote_the_draft(ai):
+    ai.replies("gemini", '{"review": 1}')
+    _, model = llm.chat_json_model("reviewer", "s", "u", exclude={"groq:reviewer-a"})
+    assert model == "gemini:reviewer-b" and ai.models("groq") == []
 
 
-def test_gives_up_after_3_network_retries(fake):
-    fake([timeout_error()] * 4)
-    waits = []
-    with pytest.raises(llm.LLMError, match="after 4 tries"):
-        llm.chat("writer", "s", "u", sleep=waits.append)
-    assert waits == [2, 4, 8]
+def test_shared_model_is_skipped_when_it_was_the_writer(ai, monkeypatch):
+    monkeypatch.setattr(llm.settings, "REVIEWER_MODELS", "groq:writer-b,groq:reviewer-a")
+    ai.replies("groq", '{"review": 1}')
+    _, model = llm.chat_json_model("reviewer", "s", "u", exclude={"groq:writer-b"})
+    assert model == "groq:reviewer-a" and ai.models() == ["reviewer-a"]
 
 
-def test_auth_error_is_not_retried(fake):
-    client = fake([auth_error()])
-    with pytest.raises(llm.LLMError, match="HTTP 401"):
-        llm.chat("reviewer", "s", "u", sleep=lambda s: pytest.fail("should not wait"))
-    assert len(client.calls) == 1
+def test_no_reviewer_left_is_a_clear_error(ai, monkeypatch):
+    monkeypatch.setattr(llm.settings, "REVIEWER_MODELS", "groq:writer-a")
+    with pytest.raises(llm.LLMConfigError, match="can't be the writer"):
+        llm.chat("reviewer", "s", "u", exclude={"groq:writer-a"})
 
 
-def test_json_mode_is_requested(fake):
-    client = fake(['{"a": 1}'])
+# ---------- requests ----------
+
+def test_json_mode_and_low_reasoning_are_requested(ai, monkeypatch):
+    monkeypatch.setattr(llm.settings, "WRITER_MODELS", "groq:openai/gpt-oss-20b")
+    ai.replies("groq", '{"a": 1}')
+    llm.chat_json("writer", "s", "u")
+    call = ai.by_provider["groq"].calls[0]
+    assert call["response_format"] == {"type": "json_object"} and call["reasoning_effort"] == "low"
+
+
+def test_qwen_reasoning_off(ai, monkeypatch):
+    monkeypatch.setattr(llm.settings, "WRITER_MODELS", "groq:qwen/qwen3.8-27b")
+    ai.replies("groq", '{"a": 1}')
+    llm.chat_json("writer", "s", "u")
+    assert ai.by_provider["groq"].calls[0]["reasoning_effort"] == "none"
+
+
+def test_rejected_extras_are_dropped_and_retried(ai, monkeypatch):
+    monkeypatch.setattr(llm.settings, "WRITER_MODELS", "groq:openai/gpt-oss-20b")
+    request = httpx2.Request("POST", "https://api.test")
+    bad = openai.BadRequestError("reasoning_effort is not supported", body={"code": "invalid"},
+                                 response=httpx2.Response(400, request=request))
+    ai.replies("groq", bad, '{"a": 1}')
     assert llm.chat_json("writer", "s", "u") == {"a": 1}
-    assert client.calls[0]["response_format"] == {"type": "json_object"}
-    assert client.calls[0]["model"] == "writer-model"
+    retry = ai.by_provider["groq"].calls[1]
+    assert "reasoning_effort" not in retry and "response_format" not in retry
 
 
-def test_think_block_is_stripped_from_chat(fake):
-    fake(['<think>planning...</think>{"x": 1}'])
+def test_think_block_is_stripped(ai):
+    ai.replies("groq", '<think>planning...</think>{"x": 1}')
     assert llm.chat_json("writer", "s", "u") == {"x": 1}
 
 
-# ---------- missing keys ----------
-
-def test_missing_key_gives_clear_error(monkeypatch):
-    monkeypatch.setattr(llm.settings, "GROQ_API_KEY", "")
-    for role in ("writer", "reviewer"):
-        with pytest.raises(llm.LLMConfigError, match="GROQ_API_KEY is empty"):
-            llm.get_client(role)
-
-
-def test_missing_model_gives_clear_error(monkeypatch):
-    monkeypatch.setattr(llm.settings, "GROQ_API_KEY", "gsk_test")
-    monkeypatch.setattr(llm.settings, "REVIEWER_MODEL", "")
-    with pytest.raises(llm.LLMConfigError, match="REVIEWER_MODEL is empty"):
-        llm.get_client("reviewer")
-
-
-def test_both_roles_use_groq_with_one_key_and_their_own_model(monkeypatch):
+def test_gemini_uses_its_openai_compatible_endpoint_and_own_key(monkeypatch):
     created = []
     monkeypatch.setattr(llm.openai, "OpenAI", lambda **kw: created.append(kw) or object())
-    monkeypatch.setattr(llm, "_client", None)
     monkeypatch.setattr(llm.settings, "GROQ_API_KEY", "gsk_test")
-    assert llm.get_client("writer") is llm.get_client("reviewer")      # one shared client
-    assert created == [{"base_url": "https://api.groq.com/openai/v1", "api_key": "gsk_test",
-                        "timeout": 60, "max_retries": 0}]
-    defaults = type(llm.settings).model_fields
-    assert defaults["WRITER_MODEL"].default == "qwen/qwen3.8-27b"
-    assert defaults["REVIEWER_MODEL"].default == "openai/gpt-oss-120b"
-    assert llm.model_name("writer") == llm.settings.WRITER_MODEL
+    monkeypatch.setattr(llm.settings, "GEMINI_API_KEY", "AIza-test")
+    llm.get_client("groq")
+    llm.get_client("gemini")
+    llm.get_client("gemini")                          # cached
+    assert [(c["base_url"], c["api_key"]) for c in created] == [
+        ("https://api.groq.com/openai/v1", "gsk_test"),
+        ("https://generativelanguage.googleapis.com/v1beta/openai/", "AIza-test")]
 
 
-def test_no_xai_settings_any_more():
-    assert not hasattr(llm.settings, "XAI_API_KEY") and not hasattr(llm.settings, "GROK_MODEL")
+def test_missing_keys_give_a_clear_error(monkeypatch, engine):
+    monkeypatch.setattr(llm.settings, "GROQ_API_KEY", "")
+    monkeypatch.setattr(llm.settings, "GEMINI_API_KEY", "")
+    with pytest.raises(llm.LLMConfigError, match="GEMINI_API_KEY or GROQ_API_KEY is empty"):
+        llm.chat("writer", "s", "u")
 
 
-def test_api_key_is_never_shown_in_errors(fake):
-    import httpx2
-    import openai
+def test_default_chains_use_live_free_models():
+    fields = type(llm.settings).model_fields
+    assert fields["WRITER_MODELS"].default.split(",") == [
+        "groq:qwen/qwen3.8-27b", "groq:openai/gpt-oss-20b", "gemini:gemini-3.8-flash"]
+    assert fields["REVIEWER_MODELS"].default.startswith("groq:openai/gpt-oss-120b,gemini:gemini-3.8-flash")
+    assert llm.settings.writer_models[0].startswith(("groq:", "gemini:"))
+
+
+def test_model_without_provider_means_groq(monkeypatch):
+    monkeypatch.setattr(llm.settings, "WRITER_MODELS", "qwen/qwen3.8-27b, gemini:gemini-3.8-flash")
+    assert llm.settings.writer_models == ["groq:qwen/qwen3.8-27b", "gemini:gemini-3.8-flash"]
+
+
+def test_api_keys_are_never_shown_in_errors(ai, monkeypatch):
+    monkeypatch.setattr(llm.settings, "WRITER_MODELS", "groq:writer-a")
     request = httpx2.Request("POST", "https://api.test")
-    leaky = openai.AuthenticationError("Incorrect API key provided: gsk_abcdef1234567890",
+    leaky = openai.AuthenticationError("Incorrect API key provided: gsk_abcdef1234567890 / AIzaSyABCDEF123456",
                                        response=httpx2.Response(401, request=request), body=None)
-    fake([leaky])
+    ai.replies("groq", leaky)
     with pytest.raises(llm.LLMError) as info:
         llm.chat("writer", "s", "u")
-    assert "gsk_abcdef" not in str(info.value) and "[hidden key]" in str(info.value)
+    assert "gsk_abcdef" not in str(info.value) and "AIzaSyABC" not in str(info.value)
+    assert "[hidden key]" in str(info.value)
 
 
+# ---------- Dashboard data ----------
 
-# ---------- token usage per day ----------
-
-def test_tokens_are_added_up_per_day_and_model(engine, session, monkeypatch):
-    for model, reply_usage in [("writer-model", usage(100, 20)), ("writer-model", usage(50, 10)),
-                               ("reviewer-model", usage(200, 80))]:
-        client = FakeClient(['{"ok": 1}'], usage=reply_usage)
-        monkeypatch.setattr(llm, "get_client", lambda role, c=client: c)
-        monkeypatch.setattr(llm, "model_name", lambda role, m=model: m)
+def test_model_statuses(ai, session, monkeypatch):
+    monkeypatch.setattr(llm.settings, "GEMINI_API_KEY", "")
+    ai.replies("groq", rate_limit_error(message=GROQ_TPD), model_not_found_error())
+    monkeypatch.setattr(llm.settings, "REVIEWER_MODELS", "groq:reviewer-a")
+    with pytest.raises(llm.LLMExhaustedError):    # writer-a exhausted, writer-b gone, writer-c no key
         llm.chat("writer", "s", "u")
+    states = {m["spec"]: m["state"] for m in llm.model_statuses()}
+    assert states == {"groq:writer-a": "exhausted", "groq:writer-b": "gone",
+                      "gemini:writer-c": "no key", "groq:reviewer-a": "ok"}
+
+
+# ---------- token usage ----------
+
+def test_tokens_per_day_and_model_and_per_draft(ai, session):
+    ai.replies("groq", '{"a": 1}', '{"b": 2}', usage=usage(100, 20))
+    with llm.track_tokens() as tracker:
+        llm.chat("writer", "s", "u")
+        llm.chat("writer", "s", "u")
+    assert tracker.total == 240 and [m for m, _, _ in tracker.calls] == ["groq:writer-a"] * 2
     summary = llm.usage_summary(session)
-    by_model = {row["model"]: row for row in summary["today"]}
-    assert by_model["writer-model"] == {"model": "writer-model", "requests": 2, "prompt_tokens": 150,
-                                        "completion_tokens": 30, "total_tokens": 180}
-    assert by_model["reviewer-model"]["total_tokens"] == 280
-    assert summary["today_total"] == 460
-    assert summary["days"] == [{"day": llm.today(), "total_tokens": 460, "requests": 3}]
+    assert summary["today"] == [{"model": "groq:writer-a", "requests": 2, "prompt_tokens": 200,
+                                 "completion_tokens": 40, "total_tokens": 240}]
+    assert summary["today_total"] == 240
+    assert summary["days"] == [{"day": llm.today(), "total_tokens": 240, "requests": 2}]
+    assert {m["spec"] for m in summary["models"]} >= {"groq:writer-a", "groq:reviewer-a"}
 
 
 def test_usage_route(client, engine):
-    llm.record_usage("writer-model", usage(10, 5))
+    llm.record_usage("groq:writer-model", usage(10, 5))
     r = client.get("/usage")
-    assert r.status_code == 200 and r.json()["today_total"] == 15
-    assert r.json()["reviewer_model"] == llm.settings.REVIEWER_MODEL
+    assert r.status_code == 200 and r.json()["today_total"] == 15 and "models" in r.json()
 
 
-def test_token_logging_failure_never_breaks_the_ai_call(fake, monkeypatch):
-    fake(['{"ok": 1}']).usage = usage(1, 1)
+def test_token_logging_failure_never_breaks_the_ai_call(ai, monkeypatch):
+    ai.replies("groq", '{"ok": 1}', usage=usage(1, 1))
+    monkeypatch.setattr(llm, "exhausted_models", lambda: {})
 
     def broken_session():
         raise RuntimeError("database is locked")
     monkeypatch.setattr("app.db.new_session", broken_session)
     assert llm.chat_json("writer", "s", "u") == {"ok": 1}
-
-
-
-# ---------- backup writer model ----------
-
-@pytest.fixture
-def groq(monkeypatch):
-    """A fake client, with the REAL model_name() so the fallback logic runs."""
-    monkeypatch.setattr(llm.settings, "WRITER_MODEL", "qwen/old")
-    monkeypatch.setattr(llm.settings, "WRITER_FALLBACK_MODEL", "openai/gpt-oss-20b")
-    monkeypatch.setattr(llm.settings, "REVIEWER_MODEL", "openai/gpt-oss-120b")
-
-    def install(replies):
-        client = FakeClient(replies)
-        monkeypatch.setattr(llm, "get_client", lambda role: client)
-        return client
-    return install
-
-
-@pytest.mark.parametrize("error", [model_not_found_error, model_decommissioned_error])
-def test_gone_writer_model_switches_to_the_backup(groq, engine, session, caplog, error):
-    client = groq([error(), '{"ok": 1}', '{"again": 1}'])
-    assert llm.chat_json("writer", "s", "u") == {"ok": 1}             # same request, backup model
-    assert [c["model"] for c in client.calls] == ["qwen/old", "openai/gpt-oss-20b"]
-    assert "response_format" in client.calls[1]                        # not mistaken for a JSON-mode issue
-    assert "WRITER_MODEL qwen/old is unavailable" in caplog.text
-    assert "Using WRITER_FALLBACK_MODEL openai/gpt-oss-20b" in caplog.text
-
-    llm.chat_json("writer", "s", "u")                                  # later calls: straight to backup
-    assert [c["model"] for c in client.calls][-1] == "openai/gpt-oss-20b" and len(client.calls) == 3
-    assert llm.model_name("writer") == "openai/gpt-oss-20b"
-
-    warning = llm.usage_summary(session)["writer_fallback"]            # the Dashboard warning
-    assert warning["model"] == "qwen/old" and warning["fallback"] == "openai/gpt-oss-20b"
-
-
-def test_dashboard_warning_disappears_after_you_change_writer_model(groq, engine, session, monkeypatch):
-    groq([model_not_found_error(), '{"ok": 1}'])
-    llm.chat_json("writer", "s", "u")
-    monkeypatch.setattr(llm.settings, "WRITER_MODEL", "qwen/new-model")
-    assert llm.usage_summary(session)["writer_fallback"] is None
-
-
-def test_reviewer_has_no_backup_and_says_what_to_fix(groq):
-    groq([model_not_found_error("openai/gpt-oss-120b")])
-    with pytest.raises(llm.LLMConfigError, match="Set REVIEWER_MODEL in backend/.env"):
-        llm.chat("reviewer", "s", "u")
-
-
-def test_backup_gone_too_gives_a_clear_error(groq):
-    client = groq([model_not_found_error(), model_decommissioned_error("openai/gpt-oss-20b")])
-    with pytest.raises(llm.LLMConfigError, match="Set WRITER_MODEL"):
-        llm.chat("writer", "s", "u")
-    assert len(client.calls) == 2                                      # no endless switching
-
-
-def test_other_bad_requests_do_not_trigger_the_backup(groq):
-    import httpx2
-    import openai
-    request = httpx2.Request("POST", "https://api.test")
-    too_long = openai.BadRequestError("context length exceeded", response=httpx2.Response(400, request=request),
-                                      body={"code": "context_length_exceeded"})
-    client = groq([too_long, too_long])  # JSON-mode retry, then give up
-    with pytest.raises(llm.LLMError):
-        llm.chat_json("writer", "s", "u")
-    assert all(c["model"] == "qwen/old" for c in client.calls)

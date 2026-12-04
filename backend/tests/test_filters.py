@@ -45,7 +45,7 @@ def test_ten_openings_is_not_a_ten_post():
 
 def test_reaction_is_not_react():
     r = evaluate("Great reaction from the team! hiring at a@b.com")
-    assert not r.passed and r.reason == "no matching technology"
+    assert not r.passed and "React" not in r.technologies
 
 
 def test_placeholder_email_is_not_valid():
@@ -176,12 +176,12 @@ def test_location():
     assert f.matches_location("anything", [])
     assert f.matches_location("Remote role", ["remote", "pune"])
     assert not f.matches_location("Based in Mumbai", ["remote", "pune"])
-    assert not f.matches_location("Punearia", ["pune"])  # whole word
+    assert f.matches_location("Punearia", ["pune"])  # not a known place -> the AI check decides
 
 
 def test_location_rejection_in_evaluate():
-    r = evaluate("We are hiring React devs in Mumbai, hr@acme.com", allowed_locations=["remote"])
-    assert r.reason == "location not allowed"
+    r = evaluate("We are hiring React developers in Mumbai, hr@acme.com", allowed_locations=["remote"])
+    assert r.reason == "onsite outside J&K / not remote: mumbai"
 
 
 # ---------- hash and check order ----------
@@ -204,3 +204,125 @@ def test_check_order_seeker_before_reject_word():
 
 def test_no_email_is_checked_first():
     assert evaluate("#OpenToWork senior react").reason == "no valid email"
+
+
+
+# ---------- only software developer jobs on my stack (real examples) ----------
+
+from tests.data.real_posts import OMAN_GYNECOLOGIST, REACT_REMOTE, SIEMENS_TECHNICAL_WRITER  # noqa: E402
+
+MY_PLACES = ["remote", "work from home", "wfh", "srinagar", "jammu", "kashmir", "j&k"]
+
+
+def check(text):
+    return evaluate(text, allowed_locations=MY_PLACES)
+
+
+def test_real_siemens_technical_writer_is_rejected():
+    r = check(SIEMENS_TECHNICAL_WRITER)
+    assert not r.passed and r.reason.startswith("not a developer role: Technical Writer")
+
+
+def test_real_oman_gynecologist_is_rejected():
+    r = check(OMAN_GYNECOLOGIST)
+    assert not r.passed and "GYNECOLOGIST" in r.reason.upper()
+    assert "Vue.js" not in f.detect_technologies(OMAN_GYNECOLOGIST)   # "Pearson VUE" is not Vue
+
+
+def test_real_react_developer_remote_passes():
+    r = check(REACT_REMOTE)
+    assert r.passed and r.reason is None and r.technologies == ["React", "JavaScript"]
+
+
+@pytest.mark.parametrize("title", [
+    "React Developer", "Frontend Developer", "Python Developer", "MERN Stack Developer", "SDE 1",
+    "Node.js Backend Developer", "Software Engineer", "Full Stack Engineer (Python/Django)",
+    "Java + React Full Stack Developer", "Vue.js Developer",
+])
+def test_developer_titles_pass(title):
+    assert f.title_problem(title) is None
+
+
+@pytest.mark.parametrize("title, reason", [
+    ("Technical Writer", "not a developer role"), ("Female Staff Nurse", "not a developer role"),
+    ("Gynecologist", "not a developer role"), ("Sales Executive", "not a developer role"),
+    ("HR Recruiter", "not a developer role"), ("UI/UX Designer", "not a developer role"),
+    ("QA Engineer", "not a developer role"), ("DevOps Engineer", "not a developer role"),
+    ("Data Scientist", "not a developer role"), ("AI/ML Engineer", "not a developer role"),
+    ("ML Engineer", "not a developer role"), ("Customer Support Executive", "not a developer role"),
+    ("Data Entry Operator", "not a developer role"), ("Accountant", "not a developer role"),
+    ("Java Full Stack Developer", "wrong stack"), (".NET Developer", "wrong stack"),
+    ("PHP Laravel Developer", "wrong stack"), ("Golang Backend Engineer", "wrong stack"),
+    ("Android Developer", "wrong stack"), ("iOS Developer", "wrong stack"),
+    ("Salesforce Developer", "wrong stack"),
+    ("SAP ABAP Developer", "wrong stack"), ("ServiceNow Developer", "wrong stack"),
+    ("WordPress Developer", "wrong stack"), ("Perl Developer", "wrong stack"),
+])
+def test_non_developer_and_wrong_stack_titles_are_rejected(title, reason):
+    assert f.title_problem(title).startswith(reason)
+
+
+def test_tech_word_in_a_non_developer_post_is_not_enough():
+    post = "We are hiring a Content Writer who knows React and Python basics. Mail jobs@acme.com"
+    assert check(post).reason.startswith("not a developer role: Content Writer")
+
+
+def test_post_with_both_titles_keeps_the_developer_role():
+    post = "Hiring: React Developer and QA Tester (remote). Apply at jobs@acme.com"
+    assert check(post).passed
+
+
+def test_post_without_any_developer_role_is_rejected():
+    post = "We are hiring! Knowledge of Python is a plus. Remote. Send CV to jobs@acme.com"
+    assert check(post).reason == "not a developer role (no developer title in the post)"
+
+
+def test_mainly_java_post_is_wrong_stack():
+    post = ("We are hiring developers! Must know Java, Spring Boot, J2EE, Java 17, microservices "
+            "in Java. Nice to have: JavaScript. Remote. jobs@acme.com")
+    assert check(post).reason.startswith("wrong stack")
+
+
+@pytest.mark.parametrize("post, ok", [
+    ("Hiring React Developer, remote. jobs@acme.com", True),
+    ("Hiring React Developer, work from home. jobs@acme.com", True),
+    ("Hiring React Developer in Srinagar (onsite). jobs@acme.com", True),
+    ("Hiring React Developer, hybrid, Jammu & Kashmir. jobs@acme.com", True),
+    ("Hiring React Developer, onsite Bangalore. jobs@acme.com", False),
+    ("Hiring React Developer, hybrid in Pune. jobs@acme.com", False),
+    ("Hiring React Developer in Dubai, UAE. jobs@acme.com", False),
+    ("Hiring React Developer, USA (remote). jobs@acme.com", True),      # clearly remote: OK
+    ("Hiring React Developer, Bangalore. Not remote. jobs@acme.com", False),
+    ("Hiring React Developer. jobs@acme.com", True),                    # not stated: AI decides
+])
+def test_location_rules(post, ok):
+    assert check(post).passed is ok
+
+
+def test_french_vue_is_not_vue_js():
+    assert f.detect_technologies("Poste en vue de recrutement, en VUE de") == []
+    assert f.detect_technologies("Vue developer") == ["Vue.js"]
+    assert f.detect_technologies("we use vue.js and Nuxt") == ["Vue.js"]
+
+
+# ---------- LinkedIn "bold" Unicode text and hashtag titles ----------
+
+BOLD_INTERN = ("🚀 𝗪𝗲’𝗿𝗲 𝗛𝗶𝗿𝗶𝗻𝗴 – 𝗪𝗲𝗯 𝗗𝗲𝘃𝗲𝗹𝗼𝗽𝗲𝗿 𝗜𝗻𝘁𝗲𝗿𝗻 | 𝗣𝗮𝗶𝗱 𝗜𝗻𝘁𝗲𝗿𝗻𝘀𝗵𝗶𝗽\n"
+               "Skills: React.js, Next.js & Node.js. Remote. Apply: jobs@aamedia-hiring.com")
+
+
+def test_bold_unicode_title_is_read_as_normal_text():
+    assert f.normalize_text("𝗪𝗲𝗯 𝗗𝗲𝘃𝗲𝗹𝗼𝗽𝗲𝗿") == "Web Developer"
+    r = check(BOLD_INTERN)
+    assert r.passed, r.reason
+
+
+def test_bold_unicode_non_developer_is_still_rejected():
+    post = "𝗪𝗲'𝗿𝗲 𝗵𝗶𝗿𝗶𝗻𝗴: 𝗧𝗲𝗰𝗵𝗻𝗶𝗰𝗮𝗹 𝗪𝗿𝗶𝘁𝗲𝗿. Python is a plus. Remote. jobs@acme.com"
+    assert check(post).reason.startswith("not a developer role: Technical Writer")
+
+
+def test_title_in_a_hashtag_counts():
+    assert f.split_hashtags("#SeniorFrontendEngineer #ReactJS") == "Senior Frontend Engineer React JS"
+    post = "We're hiring: #FrontendEngineer 🚀 Remote. React, TypeScript. CV to jobs@acme.com"
+    assert check(post).passed

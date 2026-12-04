@@ -4,6 +4,7 @@
 These fix the bugs listed in OLD_SYSTEM_REVIEW.md."""
 import hashlib
 import re
+import unicodedata
 from dataclasses import dataclass, field
 
 # ---------- emails ----------
@@ -45,8 +46,21 @@ def extract_emails(text: str) -> list[str]:
     return found
 
 
+def normalize_text(text: str) -> str:
+    """LinkedIn "bold" text (𝗪𝗲𝗯 𝗗𝗲𝘃𝗲𝗹𝗼𝗽𝗲𝗿) uses special Unicode letters that regexes can't see.
+    NFKC turns them back into normal letters: 'Web Developer'."""
+    return unicodedata.normalize("NFKC", text or "")
+
+
+def split_hashtags(text: str) -> str:
+    """'#SeniorFrontendEngineer' -> 'Senior Frontend Engineer' (so titles in hashtags count)."""
+    return re.sub(r"#([A-Za-z][A-Za-z0-9]*)",
+                  lambda m: re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", m.group(1)), text)
+
+
 def strip_emails_and_urls(text: str) -> str:
     """Remove emails and links so 'jobs@acme.net' doesn't look like '.NET'."""
+    text = normalize_text(text)
     return URL_RE.sub(" ", EMAIL_RE.sub(" ", text))
 
 
@@ -153,7 +167,9 @@ TECH_KEYWORDS = {
     "JavaScript": ["javascript"],
     "Django": ["django", "drf"],
     "Python": ["python"],
-    "Vue.js": ["vue", "vuejs", "vue.js"],
+    # Bare "vue" is NOT here: it's French for "view" ("en vue de") and "Pearson VUE" is an
+    # exam centre. Capitalised "Vue" is matched separately (CASE_SENSITIVE_KEYWORDS).
+    "Vue.js": ["vuejs", "vue.js", "vue js", "vue3", "vue 3", "vue2", "vue 2", "nuxt", "nuxt.js"],
     "Full Stack": ["full stack", "full-stack", "fullstack"],
     "Frontend": ["frontend", "front-end", "front end"],
     "Backend": ["backend", "back-end", "back end"],
@@ -165,13 +181,19 @@ def _word_pattern(word: str) -> str:
     return r"(?<![\w])" + re.escape(word) + r"(?![\w])"
 
 
+CASE_SENSITIVE_KEYWORDS = {"Vue.js": ["Vue"]}  # "Vue" yes; "vue" / "VUE" no
+
+
 def detect_technologies(text: str, keywords: dict[str, list[str]] | None = None) -> list[str]:
     """Technologies mentioned as WHOLE words. 'reaction' is not React."""
+    custom = keywords is not None
     keywords = keywords or TECH_KEYWORDS
     clean = strip_emails_and_urls(text)
     found = []
     for name, spellings in keywords.items():
-        if any(re.search(_word_pattern(s), clean, re.IGNORECASE) for s in spellings):
+        if any(re.search(_word_pattern(s), clean, re.IGNORECASE) for s in spellings) or (
+                not custom and any(re.search(_word_pattern(s), clean)
+                                   for s in CASE_SENSITIVE_KEYWORDS.get(name, []))):
             found.append(name)
     return found
 
@@ -187,10 +209,172 @@ def is_ten_post(text: str) -> bool:
 
 
 def matches_location(text: str, allowed: list[str]) -> bool:
-    """True if no locations are configured, or the text mentions one of them."""
+    """True if the location is OK (see location_problem)."""
+    return location_problem(text, allowed) is None
+
+
+# Places that mean "not remote and not J&K" when the post doesn't say remote.
+OTHER_PLACES = [
+    # India (cities and states)
+    "bangalore", "bengaluru", "pune", "hyderabad", "chennai", "mumbai", "navi mumbai", "thane",
+    "delhi", "new delhi", "delhi ncr", "ncr", "noida", "greater noida", "gurgaon", "gurugram",
+    "kolkata", "ahmedabad", "jaipur", "indore", "kochi", "cochin", "chandigarh", "mohali",
+    "coimbatore", "trivandrum", "thiruvananthapuram", "lucknow", "bhubaneswar", "nagpur",
+    "vadodara", "surat", "mysore", "mysuru", "mangalore", "visakhapatnam", "vizag", "bhopal",
+    "dehradun", "ludhiana", "kanpur", "patna", "ranchi", "raipur", "guwahati", "goa", "madurai",
+    "nashik", "rajkot", "vijayawada", "haryana", "maharashtra", "karnataka", "tamil nadu",
+    "kerala", "telangana", "gujarat", "punjab", "rajasthan", "west bengal", "uttar pradesh",
+    # abroad
+    "oman", "muscat", "sohar", "ibra", "uae", "dubai", "abu dhabi", "sharjah", "saudi", "ksa",
+    "riyadh", "jeddah", "qatar", "doha", "kuwait", "bahrain", "usa", "u.s.", "united states",
+    "uk", "united kingdom", "london", "canada", "toronto", "germany", "berlin", "france", "paris",
+    "netherlands", "amsterdam", "australia", "sydney", "singapore", "malaysia", "vietnam",
+    "hanoi", "hà nội", "ho chi minh", "philippines", "manila", "nigeria", "lagos", "kenya",
+    "egypt", "cairo", "morocco", "casablanca", "côte d'ivoire", "ivory coast", "pakistan",
+    "bangladesh", "dhaka", "sri lanka", "nepal", "japan", "tokyo", "ireland", "dublin", "poland",
+    "spain", "italy", "switzerland", "sweden", "israel", "turkey", "south africa", "new york",
+    "california", "texas", "san francisco",
+]
+NOT_REMOTE_RE = re.compile(r"\b(?:no|not|non)[- ]remote\b|\bremote\s+(?:is\s+)?not\b", re.IGNORECASE)
+
+
+def location_problem(text: str, allowed: list[str]) -> str | None:
+    """None = OK. `allowed` = words that make a job OK (remote, wfh, srinagar, j&k...).
+    1. an allowed word is mentioned (and not "no remote")  -> OK
+    2. another known city/state/country is mentioned       -> rejected: onsite elsewhere
+    3. the post doesn't say where                          -> OK here, the AI check decides"""
     if not allowed:
-        return True
-    return any(re.search(_word_pattern(place), text, re.IGNORECASE) for place in allowed)
+        return None
+    clean = strip_emails_and_urls(text)
+    clean_no_neg = NOT_REMOTE_RE.sub(" ", clean)
+    if any(re.search(_word_pattern(place), clean_no_neg, re.IGNORECASE) for place in allowed):
+        return None
+    for place in OTHER_PLACES:
+        if re.search(_word_pattern(place), clean, re.IGNORECASE):
+            return f"onsite outside J&K / not remote: {place}"
+    return None
+
+
+# ---------- is it a SOFTWARE DEVELOPER role on MY stack? ----------
+
+# Words that make a job title a developer title (whole words).
+DEV_TITLE_RE = re.compile(
+    r"\b(?:developers?|engineers?|sde(?:[- ]?\d)?|programmers?|full[- ]?stack|front[- ]?end|back[- ]?end|"
+    r"mern|react(?:\.?js)?|node(?:\.?js)?|python|django|vue(?:\.?js)?|javascript|software)\b",
+    re.IGNORECASE)
+
+# Titles that are NOT developer jobs, even if the post mentions a tech word.
+NON_DEV_TITLE_RE = re.compile(
+    r"\b(?:(?:technical |content |copy)?writer|doctor|physician|nurse|gyn(?:a)?ecologist|"
+    r"surgeon|dentist|pharmacist|medical|sales|marketing|business development|bde|hr|"
+    r"human resources?|recruiter|talent acquisition|accountant|accounts|finance|teacher|tutor|"
+    r"trainer|faculty|professor|lecturer|mentor|(?:ui/?ux |graphic |web |product )?designer|"
+    r"data entry|customer support|technical support|support (?:engineer|executive|specialist)|"
+    r"help ?desk|tester|qa|quality assurance|sdet|test(?:ing)? engineer|automation test(?:er|ing)?|"
+    r"devops|sre|site reliability|cloud engineer|infrastructure engineer|data scientist|"
+    r"data analyst|(?:ai\s*/\s*ml|ml|machine learning|ai|deep learning|nlp|computer vision|"
+    r"prompt|mlops) (?:engineer|developer|specialist|intern)|machine learning|content creator|"
+    r"intern(?:ship)? (?:in|for) (?:hr|sales|marketing)|commercial|stagiaire)\b",
+    re.IGNORECASE)
+
+# Stacks that are not mine. In the TITLE they decide; in the post they decide only if they
+# clearly outnumber my stack.
+WRONG_STACK_RE = re.compile(
+    r"(?<![\w.])(?:java(?!\s*script)(?:\s*/\s*j2ee)?|j2ee|spring boot|\.net|dotnet|asp\.net|c#|"
+    r"php|laravel|golang|go(?= developer| engineer)|salesforce|sap|servicenow|android|ios|swift|"
+    r"kotlin|flutter|ruby|rails|perl|c\+\+|embedded|iot|mainframe|cobol|unity|unreal|"
+    r"wordpress|shopify|magento|drupal|blockchain|solidity|scala|planetpress)(?![\w])",
+    re.IGNORECASE)
+# Concrete technologies of mine: only these can "rescue" a title with a wrong stack
+# ("Java + React Full Stack" -> AI decides; "Java Full Stack" -> rejected).
+MY_TECH_RE = re.compile(
+    r"\b(?:mern|react(?:\.?js)?|next\.?js|node(?:\.?js)?|express(?:\.?js)?|mongodb|python|django|"
+    r"fastapi|vue(?:\.?js)?|javascript|typescript)\b",
+    re.IGNORECASE)
+MY_STACK_RE = re.compile(
+    r"\b(?:mern|react(?:\.?js)?|next\.?js|node(?:\.?js)?|express(?:\.?js)?|mongodb|python|django|"
+    r"fastapi|vue(?:\.?js)?|javascript|typescript|full[- ]?stack|front[- ]?end|back[- ]?end)\b",
+    re.IGNORECASE)
+
+ROLE_NOUN = (r"developer|engineer|sde|programmer|writer|nurse|doctor|gyn(?:a)?ecologist|"
+             r"physician|surgeon|designer|analyst|executive|specialist|intern|consultant|"
+             r"tester|scientist|accountant|teacher|recruiter|mentor|manager|associate|"
+             r"trainer|creator|commercial|stagiaire")
+# "Hiring: Technical Writer | ...", "Position: Gynecologist", "looking for a React Developer"
+TITLE_AFTER_MARKER_RE = re.compile(
+    r"(?:hiring(?:\s+for)?|looking\s+for|seeking|opening\s+for|vacancy(?:\s+for)?|position|"
+    r"role|job\s+title|designation|title)\s*[:\-–|]*\s*(?:an?\s+|the\s+)?"
+    r"(?:(?:experienced|talented|skilled|passionate|motivated)\s+)?"
+    r"(?P<title>[^\n,.;:!|()\[\]]{2,70}?)\s*(?=[\n,.;:!|()\[\]]|\s[-–]\s|\s(?:at|with|in|to|for|who)\s|$)",
+    re.IGNORECASE)
+
+
+# With no clear title, the post itself must ask for a developer (tech words alone aren't enough:
+# "Knowledge of Python is a plus" could be any job).
+DEV_ROLE_WORD_RE = re.compile(r"\b(?:developers?|engineers?|sde(?:[- ]?\d)?|programmers?)\b", re.IGNORECASE)
+
+
+def _strip_emoji(text: str) -> str:
+    return re.sub(r"[^\w\s&/+#.,:;!?()|\[\]'’\-–]", " ", text)
+
+
+def find_titles(text: str) -> list[str]:
+    """Job titles in the post: phrases after "hiring / position / looking for ..." and short
+    lines that contain a role word ("📢 React Developer – Remote")."""
+    clean = _strip_emoji(split_hashtags(strip_emails_and_urls(text)))
+    titles = []
+    for match in TITLE_AFTER_MARKER_RE.finditer(clean):
+        # "React Developer and QA Tester" -> two titles, each judged on its own
+        for title in re.split(r"\s+(?:and|&|or)\s+", " ".join(match.group("title").split()),
+                              flags=re.IGNORECASE):
+            if re.search(rf"\b(?:{ROLE_NOUN})s?\b", title, re.IGNORECASE):
+                titles.append(title)
+    for line in clean.splitlines()[:8]:
+        line = " ".join(line.split())
+        # singular only: "React Developer" is a title, "work with React developers" is not
+        if 3 <= len(line) <= 70 and re.search(rf"\b(?:{ROLE_NOUN})\b", line, re.IGNORECASE):
+            titles.append(line)
+    return list(dict.fromkeys(titles))
+
+
+def title_problem(title: str) -> str | None:
+    """None if this title is a developer role on my stack, else why not."""
+    non_dev = NON_DEV_TITLE_RE.search(title)
+    if non_dev:
+        return f"not a developer role: {title} ({non_dev.group(0)})"
+    wrong = WRONG_STACK_RE.search(title)
+    if wrong and not MY_TECH_RE.search(title):
+        return f"wrong stack: {title} ({wrong.group(0)})"
+    if not DEV_TITLE_RE.search(title):
+        return f"not a developer role: {title}"
+    return None
+
+
+def role_problem(text: str, role: str | None = None) -> str | None:
+    """None if the post (or the AI-extracted `role`) is a developer job on my stack.
+    - a developer title on my stack anywhere -> OK (a post may list several roles)
+    - only non-developer / wrong-stack titles -> rejected with the first title
+    - no clear title: no developer word at all -> rejected;
+      wrong stack clearly outnumbers my stack -> rejected"""
+    text = normalize_text(text)
+    titles = ([normalize_text(role)] if role else []) + find_titles(text)
+    problems = [title_problem(t) for t in titles]
+    if role and problems[0]:
+        return problems[0]          # the AI read the title: trust it
+    ok_titles = [t for t, p in zip(titles, problems) if p is None]
+    if any(MY_TECH_RE.search(t) for t in ok_titles):
+        return None                 # e.g. "React Developer": clearly mine
+    if not ok_titles and problems:
+        return problems[0]
+    clean = strip_emails_and_urls(text)
+    if not ok_titles and not DEV_ROLE_WORD_RE.search(clean):
+        return "not a developer role (no developer title in the post)"
+    # A generic title ("Developers", "Software Engineer") or none: is the stack mostly not mine?
+    wrong = WRONG_STACK_RE.findall(clean)
+    mine = MY_STACK_RE.findall(clean)
+    if len(wrong) >= 3 and len(wrong) > 2 * len(mine):
+        return f"wrong stack: mostly {wrong[0]}"
+    return None
 
 
 def text_hash(text: str) -> str:
@@ -215,6 +399,7 @@ def evaluate_post(text: str, settings, extra_text: str = "") -> FilterResult:
 
     `settings` needs MAX_YEARS_EXPERIENCE and allowed_locations.
     `extra_text` is the author name + headline (only used for the TEN check)."""
+    text, extra_text = normalize_text(text), normalize_text(extra_text)  # bold Unicode -> plain
     emails = extract_emails(text)
     email = emails[0] if emails else None
     techs = detect_technologies(text)
@@ -236,8 +421,12 @@ def evaluate_post(text: str, settings, extra_text: str = "") -> FilterResult:
         return reject(f"needs {years}+ years (max {settings.MAX_YEARS_EXPERIENCE})")
     if not has_hiring_signal(text):
         return reject("no hiring signal")
+    role = role_problem(text)
+    if role:
+        return reject(role)
     if not techs:
         return reject("no matching technology")
-    if not matches_location(text, settings.allowed_locations):
-        return reject("location not allowed")
+    place = location_problem(text, settings.allowed_locations)
+    if place:
+        return reject(place)
     return FilterResult(True, None, email, techs, years)

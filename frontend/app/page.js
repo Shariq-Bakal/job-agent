@@ -4,9 +4,10 @@ import AutomationPanel from "@/components/AutomationPanel";
 import Button from "@/components/Button";
 import { DryRunBadge, ErrorBox, Loading } from "@/components/Feedback";
 import StatCard from "@/components/StatCard";
+import RecentDrafts from "@/components/RecentDrafts";
 import UsagePanel from "@/components/UsagePanel";
 import {
-  getAutomation, getDraftBatchStatus, getScrapeStatus, getSendStatus, getStats, getUsage,
+  getAutomation, getDraftBatchStatus, getScrapeStatus, getRecentDrafts, getSendStatus, getStats, getUsage,
   resumeAutomation, runAutomationNow, setAutomationEnabled,
   startDraftBatch, startScrape, startSending, stopSending,
 } from "@/lib/api";
@@ -20,14 +21,15 @@ export default function Dashboard() {
   const [send, setSend] = useState(null);
   const [auto, setAuto] = useState(null);
   const [usage, setUsage] = useState(null);
+  const [drafts, setDrafts] = useState(null);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(null); // which button is waiting for the server
 
   // Load everything the dashboard shows (6 requests in parallel), then store it.
   const refresh = useCallback(
     () => loadAll()
-      .then(({ s, sc, b, se, a, u }) => {
-        setStats(s); setScrape(sc); setBatch(b); setSend(se); setAuto(a); setUsage(u);
+      .then(({ s, sc, b, se, a, u, d }) => {
+        setStats(s); setScrape(sc); setBatch(b); setSend(se); setAuto(a); setUsage(u); setDrafts(d);
         setError(null);
       })
       .catch((e) => setError(e.message)),
@@ -66,13 +68,6 @@ export default function Dashboard() {
     <div className="space-y-6">
       {stats && <DryRunBadge dryRun={stats.dry_run} />}
       <ErrorBox error={error} onRetry={refresh} />
-      {usage?.writer_fallback && (
-        <div className="rounded border border-yellow-400 bg-yellow-50 p-3 text-sm text-yellow-900">
-          <b>Writer model unavailable:</b> <code>{usage.writer_fallback.model}</code> ({usage.writer_fallback.reason}).
-          Using the backup <code>{usage.writer_fallback.fallback}</code> instead. Set a new
-          <code> WRITER_MODEL</code> in backend/.env and restart the backend.
-        </div>
-      )}
 
       <AutomationPanel auto={auto} busy={busy}
         onToggle={(on) => run("toggle", () => setAutomationEnabled(on))}
@@ -122,16 +117,18 @@ export default function Dashboard() {
         </Panel>
       </div>
 
+      <RecentDrafts drafts={drafts} />
       <UsagePanel usage={usage} />
     </div>
   );
 }
 
 async function loadAll() {
-  const [s, sc, b, se, a, u] = await Promise.all([
+  const [s, sc, b, se, a, u, d] = await Promise.all([
     getStats(), getScrapeStatus(), getDraftBatchStatus(), getSendStatus(), getAutomation(), getUsage(),
+    getRecentDrafts(10),
   ]);
-  return { s, sc, b, se, a, u };
+  return { s, sc, b, se, a, u, d };
 }
 
 function Panel({ title, children }) {

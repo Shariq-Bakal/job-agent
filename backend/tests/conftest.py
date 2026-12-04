@@ -2,6 +2,7 @@ import os
 
 # Point the app at an in-memory DB *before* importing it, so nothing in the
 # test run can touch the real database file.
+os.environ["JOB_AGENT_ENV_FILE"] = ""   # never read backend/.env: no real keys, no personal filters
 os.environ["DATABASE_URL"] = "sqlite://"
 os.environ["DRY_RUN"] = "true"
 os.environ["RUN_SCHEDULER"] = "false"   # no background scheduler inside tests
@@ -45,10 +46,10 @@ def client(engine):
 
 
 @pytest.fixture(autouse=True)
-def fresh_model_state(monkeypatch):
-    """A "WRITER_MODEL is gone" found in one test must not leak into the next."""
+def fresh_llm_clients(monkeypatch):
+    """No API client (or key) cached by one test may leak into the next."""
     from app import llm
-    monkeypatch.setattr(llm, "_gone_models", {})
+    monkeypatch.setattr(llm, "_clients", {})
 
 
 @pytest.fixture(autouse=True)

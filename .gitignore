@@ -25,6 +25,6 @@ backend/data/browser_profile/
 # Copy of the old project's Chrome profile: contains LinkedIn login cookies
 backend/data/chrome_profile/
 backend/data/*.pdf
-backend/data/my_profile.json
+backend/data/my_profile*.json
 *.db-wal
 *.db-shm

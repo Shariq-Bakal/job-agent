@@ -26,9 +26,9 @@ naming the missing setting.
 ## Before using it for real
 
 1. **Fill in `backend/.env`** (see `backend/.env.example`):
-   - `GROQ_API_KEY` from [console.groq.com](https://console.groq.com) (free). That's the only AI key.
-     `WRITER_MODEL` (default `qwen/qwen3.8-27b`) and `REVIEWER_MODEL` (default `openai/gpt-oss-120b`)
-     can be changed; check the [live model list](https://console.groq.com/docs/models).
+   - `GROQ_API_KEY` from [console.groq.com](https://console.groq.com) (free), and optionally
+     `GEMINI_API_KEY` from [aistudio.google.com](https://aistudio.google.com) (free) for more
+     fallback models. The chains are `WRITER_MODELS` / `REVIEWER_MODELS`.
    - `GMAIL_ADDRESS`, `GMAIL_APP_PASSWORD`: a **new** Gmail app password (revoke the old one)
 2. **Put your resume** at `backend/data/Shariq-Firdous-Resume.pdf` and check
    `backend/data/my_profile.json`. These are the only facts the AI may claim.
@@ -50,7 +50,7 @@ naming the missing setting.
  LinkedIn ──► scraper.py (Playwright, persistent login, gentle delays)
                  │ RawPost
                  ▼
-             filters.py (no AI): email? job seeker? TEN? senior? years? hiring? tech? location?
+             filters.py (no AI): email? seeker? TEN? senior? years? hiring? DEVELOPER TITLE on MY STACK? tech? location?
                  │ Job: new | rejected(reason)
                  ▼
              agent.py: classify (writer) → write V1 (writer) → review → V2 (reviewer; writer fallback)
@@ -71,7 +71,7 @@ naming the missing setting.
 | Folder | What's inside |
 |---|---|
 | `backend/app/` | `config`, `db`, `models`, `schemas`, `filters`, `scraper`, `llm`, `agent`, `mailer`, `security`, `timing`, `routes/` |
-| `backend/tests/` | 285 tests; LLMs, Gmail and LinkedIn are always mocked |
+| `backend/tests/` | 364 tests; LLMs, Gmail and LinkedIn are always mocked |
 | `backend/scripts/` | performance seeding and benchmarks (Part F), `import_old_sent.py` + `reject_old_script_jobs.py` (one-time imports/fixes for the old scripts' sent lists) |
 | `frontend/` | Dashboard (with Automatic mode), Jobs, Job detail, Tracker, Replies |
 
@@ -85,14 +85,16 @@ naming the missing setting.
 | `MIN_DELAY_SECONDS` / `MAX_DELAY_SECONDS` | `45` / `120` | Random wait between emails |
 | `FOLLOW_UP_DAYS` | `5` | One follow-up this many days after the first email (if no reply) |
 | `MAX_YEARS_EXPERIENCE` | `3` | Jobs asking for more are rejected |
-| `ALLOWED_LOCATIONS` | empty | Comma list, e.g. `remote,bangalore`. Empty = anywhere |
+| `ALLOWED_LOCATIONS` | `remote,work from home,wfh,srinagar,jammu,kashmir,j&k` | A job is OK if one of these is named; another city/country without them is rejected; not stated = the AI decides |
+| `MY_STACK` | `MERN, React, Node.js, Full Stack, Frontend, Backend, Python, Django, Vue, JavaScript` | Told to the AI relevance check |
 | `SCRAPE_SEARCHES` | 9 searches | Comma list of LinkedIn search terms |
 | `AUTO_SEND` | `false` | Automatic mode may send emails that pass every check (see below) |
 | `SCHEDULE_HOURS` | `2` | How often automatic mode runs |
 | `MAX_DRAFTS_PER_RUN` | `20` | AI drafts per run (caps AI cost) |
 | `MIN_REVIEW_SCORE` | `8` | Reviewer score needed to auto-send |
-| `WRITER_MODEL` / `REVIEWER_MODEL` | `qwen/qwen3.8-27b` / `openai/gpt-oss-120b` | Groq models (one key: `GROQ_API_KEY`) |
-| `WRITER_FALLBACK_MODEL` | `openai/gpt-oss-20b` | Used automatically if `WRITER_MODEL` is "not found" or "decommissioned" (yellow warning on the Dashboard) |
+| `WRITER_MODELS` | `groq:qwen/qwen3.8-27b,groq:openai/gpt-oss-20b,gemini:gemini-3.8-flash` | Writer fallback chain, tried in order |
+| `REVIEWER_MODELS` | `groq:openai/gpt-oss-120b,gemini:gemini-3.8-flash,groq:openai/gpt-oss-20b,gemini:gemini-3.5-flash-lite` | Reviewer chain; never the model that wrote the draft |
+| `GEMINI_API_KEY` | empty | Optional (free at aistudio.google.com); without it `gemini:*` models are skipped |
 | `MAX_BOUNCE_RATE` | `0.05` | Above 5 % bounces in 24 h, sending pauses |
 | `DAILY_SUMMARY_HOUR` | `21` | Daily summary at 9 PM (local time) |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | empty | Notifications by Telegram; otherwise a desktop notification |
@@ -145,7 +147,7 @@ scrape → filters → AI draft + AI review → check Gmail replies → auto-sen
 ## Tests and checks
 
 ```bash
-cd backend && .venv/bin/python -m pytest -q   # 285 tests
+cd backend && .venv/bin/python -m pytest -q   # 364 tests
 cd frontend && npm run lint && npm run build
 ```
 

@@ -4,7 +4,7 @@ import threading
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from sqlmodel import Session, select
 
 from app import agent, db, llm
@@ -151,3 +151,20 @@ def draft_batch(body: BatchRequest, background: BackgroundTasks,
 @router.get("/drafts/batch/status")
 def draft_batch_status():
     return asdict(batch_status)
+
+
+@router.get("/drafts/recent")
+def recent_drafts(limit: int = Query(default=10, ge=1, le=50), session: Session = Depends(db.get_session)):
+    """The latest drafts: who wrote them, who reviewed them, score and tokens (Dashboard)."""
+    v2s = session.exec(select(EmailDraft).where(EmailDraft.version == 2)
+                       .order_by(EmailDraft.id.desc()).limit(limit)).all()
+    job_ids = [d.job_id for d in v2s]
+    jobs = {j.id: j for j in session.exec(select(Job).where(Job.id.in_(job_ids))).all()}
+    v1s = {d.job_id: d for d in session.exec(select(EmailDraft).where(
+        EmailDraft.version == 1, EmailDraft.job_id.in_(job_ids))).all()}
+    return [{"job_id": d.job_id, "role": jobs[d.job_id].role if d.job_id in jobs else None,
+             "company": jobs[d.job_id].company if d.job_id in jobs else None,
+             "status": jobs[d.job_id].status if d.job_id in jobs else None,
+             "written_by": v1s[d.job_id].model_used if d.job_id in v1s else None,
+             "reviewed_by": d.model_used, "score": d.reviewer_score, "tokens": d.tokens_used,
+             "created_at": d.created_at} for d in v2s]

@@ -999,7 +999,7 @@ one SMTP connection, and enforces daily and per-company limits with random delay
 
 I measured performance on 50,000 seeded jobs. A composite index halved a filtered query, and
 removing an index that misled SQLite's planner sped up the tracker. Batching commits and
-enabling WAL took saving 200 posts from 41 seconds to 0.2. There are 285 tests, with every
+enabling WAL took saving 200 posts from 41 seconds to 0.2. There are 364 tests, with every
 external service mocked, plus an end-to-end test."
 
 ---
@@ -1201,3 +1201,104 @@ Other 400 errors (for example "context too long") do **not** switch models. The 
 no backup on purpose: if it's gone, its error says "Set REVIEWER_MODEL in backend/.env".
 Trade-off: while the backup is in use, writer and reviewer are both GPT-OSS models, so they
 are more alike than Qwen and GPT-OSS.
+
+
+---
+
+# Part J: a fallback chain of free models, and half the tokens
+
+## The chain
+`WRITER_MODELS` and `REVIEWER_MODELS` are lists of `provider:model`, tried in order. Gemini is
+reached through Google's **OpenAI-compatible endpoint**
+(`https://generativelanguage.googleapis.com/v1beta/openai/`), so the same `openai` client and
+the same code talk to both providers; only the base URL and key differ.
+
+For every request, `llm.complete()` walks the chain:
+
+| What happens | What we do |
+|---|---|
+| 429, per **minute** | wait (`Retry-After`, max 60 s), retry the same model once; still limited → next model for this request only |
+| 429, per **day** | `ModelLimit` row: "exhausted until <reset>", next model. Later calls skip it with no request |
+| 404 / "decommissioned" | marked for 7 days ("gone"), next model |
+| auth or other error | next model |
+| no API key for the provider | skipped |
+| every usable model blocked | `LLMExhaustedError`: drafting stops for this run, **one** notification until the earliest reset |
+
+Neither Groq nor Google documents the exact 429 text, so "daily" is detected from several
+signals: "tokens per day (TPD)" / "RPD" (Groq), "PerDay" quota ids (Gemini), or a wait longer
+than 10 minutes. The reset time is what the provider says ("try again in 1h2m"), else midnight
+Pacific for Gemini (documented) or midnight UTC for Groq (an estimate). A wrong guess only
+costs one more 429.
+
+## The reviewer is never the writer
+`write_email` returns which model wrote the draft. `review_email(..., writer=...)` passes
+`exclude={writer}`, so the reviewer chain skips it. That's why `gpt-oss-20b` and
+`gemini-3.8-flash` can appear in both lists. The quality gate checks it again: a draft
+reviewed by the same model it was written by is never auto-sent. The old "writer reviews
+itself if the reviewer fails" fallback is gone; the reviewer chain replaces it.
+
+## Half the tokens per email
+Measured on 17 real drafted jobs (`scripts/measure_tokens.py`, measure-only, nothing saved):
+**~5,200 → 2,748 tokens per email (−47 %)**.
+1. `profile_for()`: only the facts that mention the job's technologies (contact details
+   always; summary and education left out). `code_checks` still use the full profile, so any
+   true number stays allowed.
+2. `trim_post()`: hashtags removed; 1,500 characters for classifying, 1,000 for writing
+   (was 4,000 / 3,000).
+3. Shorter prompts and compact JSON (no spaces, no `null` fields).
+4. `reasoning_effort`: `low` for GPT-OSS, `none` for Qwen. The old reviewer used ~1,100
+   hidden "thinking" tokens per review. If a model rejects the setting, the request is
+   retried without it.
+
+`llm.track_tokens()` counts the calls of one draft, and the total is saved on V2
+(`tokens_used`). The Dashboard shows which model wrote and reviewed each draft, its tokens,
+and every model's state (ok / exhausted until / gone / no key).
+
+## Tests never read your real .env
+`tests/conftest.py` sets `JOB_AGENT_ENV_FILE=""`, so `Settings` ignores `backend/.env`.
+Before this, your own `ALLOWED_LOCATIONS` broke a test, and your real keys were visible to
+the test run (every call was faked, but it was still a risk).
+
+
+---
+
+# Part K: only software developer jobs on my stack (3 layers)
+
+Non-developer jobs were getting through (a Technical Writer job scored 8/10; a Gynecologist job
+in Oman was drafted). Two causes:
+- **Any tech word counted.** "Python/Scripting (Preferred)" in a writer's post made it a "tech job".
+- **"vue" matched the French word "vue" and "Pearson VUE"** (an exam centre). French sales
+  jobs, a Casablanca internship and an Oman nurse were all "Vue.js jobs".
+
+## Layer 1: rules (`filters.py`, free, before any AI)
+- `find_titles()` finds job titles: text after "hiring / position / role / looking for", and
+  short lines with a singular role word ("React Developer", not "work with developers").
+  "React Developer and QA Tester" is split into two titles.
+- `title_problem()`: a NON-developer word wins (writer, nurse, sales, HR, designer, QA, DevOps,
+  data scientist, AI/ML engineer, mentor...). A wrong stack in the title (Java, .NET, PHP, Go,
+  SAP, Salesforce, ServiceNow, WordPress, Android/iOS...) rejects unless one of MY concrete
+  technologies is also in the title ("Java + React Full Stack" goes on to the AI check).
+- With no clear title, the post must ask for a developer/engineer/SDE/programmer, and a stack
+  that is mostly not mine (e.g. 5x Java, 1x JavaScript) is rejected.
+- `location_problem()`: OK if an `ALLOWED_LOCATIONS` word is there (remote, WFH, Srinagar, J&K...,
+  but not "no remote"); rejected if another known city/state/country is named; left to the AI
+  if the post doesn't say.
+- "Vue" only counts as `Vue` (capital V), `Vue.js`, `vuejs`, `Vue 3`, `Nuxt`.
+- **LinkedIn "bold" text** (𝗪𝗲𝗯 𝗗𝗲𝘃𝗲𝗹𝗼𝗽𝗲𝗿) uses special Unicode letters a regex can't see.
+  `normalize_text()` (Unicode NFKC) turns them back into normal letters before every check, and
+  `split_hashtags()` turns `#FrontendEngineer` into "Frontend Engineer".
+
+## Layer 2: AI relevance (the writer's classify call, no extra call)
+The classify JSON now also has `is_software_dev_role`, `matches_my_stack`, `location_ok` and
+`reason`, with a one-line CANDIDATE description (`MY_STACK` + locations). Any false, or a missing
+answer, means rejected with the AI's reason and **no draft** (no write or review tokens spent).
+
+## Layer 3: the auto-send gate
+The reviewer also returns `job_fits_candidate`. Auto-send needs `job_fits_candidate == true`
+**and** score ≥ 8 **and** no made-up claims **and** code checks passing (and the reviewer isn't
+the writer). Drafts made before this check have no such field, so they are never auto-sent.
+
+## Re-checking old jobs
+`python -m scripts.recheck_jobs` re-runs layers 1 and 2 on every job not sent yet (`--no-ai`
+for rules only, `--ids 30,178` for some jobs). On the first run 50 of 60 jobs were rejected,
+2 were wrong because of the bold-text bug, and 1 of those was restored.
