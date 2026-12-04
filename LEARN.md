@@ -1336,3 +1336,18 @@ fix is a fixed string, do it in code, not with another (paid, unreliable) AI rou
 the same `build_message` + `deliver` as the real mailer (so the test is honest). Guard rails:
 refuses any address that belongs to a job or the old scripts' list, asks "y/N", and writes
 nothing to the database.
+
+**Bullets from real facts, chosen in code (`ranked_facts`, `link_sentence`).** The first try
+let the AI pick from 5 facts and copy an example sentence. It mixed skills ("HTML5, CSS3, and
+Python") and copied "...the work I did at LogicParadise" into React emails (false: that job was
+Vue). The fix moves every *decision* out of the model and leaves it only the *wording*:
+- every fact in `my_profile.json` is tagged with its source ("BlogCraft project", "... at
+  Accurate Source") and scored against the post's tech (each tech counts once; "MERN" means
+  MongoDB + Express + React + Node). The 3 best go to the writer, max 2 per source.
+- the linking sentence ("Your post mentions Vue 3 and REST APIs, which is the work I did at
+  LogicParadise.") is built in Python from a tech that really appears in that fact, so it is
+  true by construction. The writer copies it word for word.
+- `code_checks` fails an email unless it has exactly 3 bullets and each names a project or
+  company from the profile; `polish()` adds the internship "join and grow" line if missing.
+Result on the 11 kept jobs: made-up claims went from 3 emails to 0.
+*Interview line:* "Use the LLM for language, not for decisions you can compute."

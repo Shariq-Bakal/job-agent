@@ -160,10 +160,14 @@ reason: one short sentence. Use null when unknown; never guess.
 
 WRITE_PROMPT = """Write a short job application email for the candidate in PROFILE.
 - Only facts from PROFILE. Never invent numbers, tools or results.
-- Body under 90 words: greet them, mention their post and the role; the exact words
-  "2+ years of experience"; 3 short "- " bullets matching the job's tech; the GitHub link;
-  then the line "Available to join immediately."; "Resume attached."; sign-off: name, phone,
-  LinkedIn (one per line).
+- Body under 90 words, in this order: greeting; one line naming the role and saying
+  "2+ years of experience"; the PROFILE.link sentence word for word (if given); exactly 3 "- "
+  bullets; the GitHub link; "Available to join immediately."; "Resume attached."; sign-off:
+  name, phone, LinkedIn (one per line).
+- Bullets: one per item of PROFILE.facts, in order. Each rewrites exactly ONE item of
+  PROFILE.facts in max 14 words and names its project or company (from "from"), like
+  "Built <project>, a <what it is> with <its tech>". Never mix skills from different facts
+  in one bullet and never list loose skills.
 - Write the company name as in JOB (no ".com", "Pvt Ltd", "Private Limited").
 - Plain text. No placeholders, brackets, emojis or spam words.
 - If JOB has "internship":true, be honest: the candidate already has 2+ years of experience
@@ -172,11 +176,13 @@ JSON only: {"subject":str,"body":str}
 """ + UNTRUSTED_NOTE
 
 REVIEW_PROMPT = """Strictly review this job application email against JOB and PROFILE:
-mentions their post and role; under 90 words; says "2+ years of experience"; no spam words; EVERY claim and number exists
+mentions their post and role; under 90 words; says "2+ years of experience"; uses PROFILE.link
+word for word if given; exactly 3 bullets, one per PROFILE.facts item (chosen for this job in code,
+don't penalise the choice), each naming its project or company (no mixed skill lists); no spam words; EVERY claim and number exists
 in PROFILE (list any that don't). job_fits_candidate: true only if JOB is a software developer
 role (internships count) whose main skills match PROFILE. For an internship the email must say
 honestly that the candidate has 2+ years of experience and wants to join and grow with the team. Then rewrite the email fixing every issue, keeping only
-true claims, the 3 bullets, the GitHub link, the line "Available to join immediately.",
+true claims, the linking sentence, the 3 bullets, the GitHub link, the line "Available to join immediately.",
 "Resume attached." and the sign-off. Company name without ".com" / "Pvt Ltd".
 JSON only: {"score":1-10,"job_fits_candidate":bool,"issues":[str],"made_up_claims":[str],\
 "improved_subject":str,"improved_body":str}"""
@@ -201,45 +207,143 @@ def trim_post(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit].rsplit(" ", 1)[0] + " ..."
 
 
+# Words too general to say which fact fits ("Full Stack", "REST APIs" -> only "rest" counts).
+GENERIC_TECH_WORDS = {"full", "stack", "front", "back", "end", "web", "api", "apis", "developer",
+                      "development", "software", "framework", "frameworks", "and", "the"}
+
+
 def _needles(job: Job, post_text: str) -> set[str]:
-    """Lower-case technology words to look for: 'Node.js' -> {'node.js', 'node'}."""
-    techs = detect_technologies(post_text or "") + [t.strip() for t in (job.technology or "").split(",")]
+    """Lower-case technology words to look for: 'Node.js' -> {'node.js', 'node'},
+    'Vue 3' -> {'vue 3', 'vue'}, 'REST APIs' -> {'rest apis', 'rest'}."""
     needles = set()
-    for tech in filter(None, techs):
-        t = tech.lower()
-        needles.add(t)
-        short = t.replace(".js", "").replace("js", "").strip()
-        if len(short) >= 3:
-            needles.add(short)
+    for tech in _post_techs(job, post_text):
+        needles |= _tech_needles(tech)
     return needles
 
 
+def _post_techs(job: Job, post_text: str) -> list[str]:
+    """The post's technologies as written ("Vue 3", "REST APIs"), the AI's list first."""
+    techs = [t.strip() for t in (job.technology or "").split(",")] + detect_technologies(post_text or "")
+    seen, out = set(), []
+    for t in filter(None, techs):
+        if t.lower() not in seen:
+            seen.add(t.lower())
+            out.append(t)
+    return out
+
+
+def _tech_needles(tech: str) -> set[str]:
+    needles = set()
+    t = tech.lower().strip()
+    if t:
+        words = t.split()
+        for cand in (t, t.replace(".js", "").replace("js", ""), re.sub(r"[\s.]*\d+(?:\.\d+)*$", "", t),
+                     re.sub(r"\d+$", "", words[0]) if words else ""):
+            cand = cand.strip()
+            if len(cand) >= 3 and cand not in GENERIC_TECH_WORDS:
+                needles.add(cand)
+    return needles
+
+
+MERN_RE = re.compile(r"\bmern\b", re.IGNORECASE)
+
+
+def _hits(needles: set[str], text: str) -> int:
+    if MERN_RE.search(text):   # "MERN" means all four
+        text += " MongoDB Express React Node"
+    return sum(1 for n in needles if re.search(rf"(?<!\w){re.escape(n)}", text, re.IGNORECASE))
+
+
+def _tech_hits(techs: list[set[str]], text: str) -> int:
+    """How many of the post's technologies the text mentions (each one counts once,
+    however many spellings match: "REST APIs" = "rest" or "rest apis")."""
+    return sum(1 for needles in techs if _hits(needles, text))
+
+
+def _first_position(needles: set[str], text: str) -> int:
+    spots = [m.start() for n in needles for m in [re.search(rf"(?<!\w){re.escape(n)}", text, re.IGNORECASE)] if m]
+    return min(spots) if spots else len(text) + 1
+
+
+def source_names(profile: dict) -> list[str]:
+    """Names a bullet may cite: project names ("RFQ Marketplace - SecureParts" -> both parts)
+    and companies. Used by the writer's FACTS list and by code_checks."""
+    names = []
+    for p in profile.get("projects") or []:
+        names += [part.strip() for part in str(p.get("name", "")).split(" - ") if len(part.strip()) >= 4]
+    names += [e["company"] for e in profile.get("experience") or [] if e.get("company")]
+    return names
+
+
+def ranked_facts(profile: dict, techs: list[set[str]], limit: int = 3) -> list[dict]:
+    """Every fact of every project and job, tagged with where it comes from, best match for
+    THIS post first. Each tech word in the fact itself scores 2; a matching project stack /
+    job title adds 1 (once).
+    Max 2 facts per source, and a second fact from the same source must beat the others
+    clearly, so the email shows different work (BlogCraft, SecureParts, Accurate Source...)."""
+    items = []
+    for p in profile.get("projects") or []:
+        parts = [x.strip() for x in str(p.get("name", "")).split(" - ") if x.strip()]
+        name = min(parts, key=len) if parts else "project"
+        for fact in p.get("facts", []):
+            items.append({"name": name, "kind": "project", "stack": p.get("stack", ""),
+                          "from": f"{name} project ({p.get('stack', '')})".replace(" ()", ""),
+                          "fact": fact, "score": 2 * _tech_hits(techs, fact) + min(1, _tech_hits(techs, p.get("stack", "")))})
+    for e in profile.get("experience") or []:
+        name = e.get("company") or e.get("role") or "job"
+        for fact in e.get("facts", []):
+            items.append({"name": name, "kind": "job", "stack": "",
+                          "from": f"{e.get('role', '')} at {name}".strip(),
+                          "fact": fact, "score": 2 * _tech_hits(techs, fact) + min(1, _tech_hits(techs, e.get("role", "")))})
+    for order, item in enumerate(items):
+        item["order"] = order
+    chosen, taken, pool = [], {}, list(items)
+    while pool and len(chosen) < limit:
+        best = max(pool, key=lambda it: (it["score"] - 1.5 * taken.get(it["name"], 0), -it["order"]))
+        pool.remove(best)
+        if taken.get(best["name"], 0) < 2:
+            chosen.append(best)
+            taken[best["name"]] = taken.get(best["name"], 0) + 1
+    return [{"n": i, **{k: it[k] for k in ("from", "fact", "name", "kind", "stack")}}
+            for i, it in enumerate(chosen, 1)]
+
+
+def _and(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} and {items[-1]}"
+
+
+def link_sentence(facts: list[dict], post_techs: list[str]) -> str | None:
+    """The sentence that connects their post to real work, built in CODE so it is always true:
+    "Your post mentions Vue 3 and REST APIs, which is the work I did at LogicParadise."
+    Uses the first fact whose text (or project stack) contains a technology from the post."""
+    for fact in facts:
+        text = f"{fact['fact']} {fact['stack']}"
+        matched, used = [], set()
+        for tech in post_techs:
+            needles = _tech_needles(tech)
+            if needles and _hits(needles, text) and not needles & used:
+                matched.append(tech)
+                used |= needles
+        if matched:
+            # in the order the fact says them: "MERN and Express.js", not "Express.js and MERN"
+            matched.sort(key=lambda tech: _first_position(_tech_needles(tech), fact["fact"]))
+            where = (f"which is the work I did at {fact['name']}" if fact["kind"] == "job"
+                     else f"which I used to build {fact['name']}")
+            return f"Your post mentions {_and(matched[:2])}, {where}."
+    return None
+
+
 def profile_for(profile: dict, job: Job, post_text: str = "") -> dict:
-    """The facts that matter for THIS job: contact details always; skills, experience facts
-    and the 2 best projects that mention the job's technologies. Summary and education are
-    left out. (~4,400 characters -> about 1,500.)"""
-    needles = _needles(job, post_text)
-
-    def relevant(text) -> bool:
-        return any(n in str(text).lower() for n in needles)
-
-    def pick_facts(facts: list, limit: int = 3) -> list:
-        return ([f for f in facts if relevant(f)] or facts[:2])[:limit]
-
+    """What the writer and reviewer need for THIS job: contact details, the 3 profile facts
+    that best match the post (each tagged with its project or job), and a true "link" sentence.
+    No loose skills list: bullets must come from real work, not "HTML5, CSS3 and Python"."""
     out = {k: profile[k] for k in CONTACT_KEYS if k in profile}
-    skills = [s for group in (profile.get("skills") or {}).values() for s in group]
-    if skills:
-        out["skills"] = ([s for s in skills if relevant(s)] or skills[:6])[:10]
-    if profile.get("experience"):
-        out["experience"] = [{k: e[k] for k in ("role", "company", "dates") if k in e}
-                             | {"facts": pick_facts(e.get("facts", []))} for e in profile["experience"]]
-    projects = profile.get("projects") or []
-    if projects:
-        def score(p):
-            return sum(relevant(x) for x in [p.get("stack", ""), *p.get("facts", [])])
-        best = sorted(projects, key=score, reverse=True)[:2]
-        out["projects"] = [{k: p[k] for k in ("name", "stack") if k in p}
-                           | {"facts": pick_facts(p.get("facts", []))} for p in best]
+    post_techs = _post_techs(job, post_text)
+    facts = ranked_facts(profile, [n for n in map(_tech_needles, post_techs) if n])
+    link = link_sentence(facts, post_techs)
+    out["facts"] = [{k: f[k] for k in ("n", "from", "fact")} for f in facts]
+    if link:
+        out["link"] = link
     return out
 
 
@@ -284,10 +388,14 @@ REQUIRED_PHRASES = {"2+ years of experience": re.compile(r"\b2\+\s*years of expe
                     AVAILABLE_LINE: re.compile(r"available to join immediately", re.IGNORECASE)}
 
 
-def polish(subject: str, body: str, company: str | None) -> tuple[str, str]:
+GROW_LINE = "I am applying because I want to join and grow with your team."
+
+
+def polish(subject: str, body: str, company: str | None, internship: bool = False) -> tuple[str, str]:
     """Small fixes in code, after the AI (cheaper and surer than another AI round):
     - the company name without ".com" / "Pvt Ltd" noise
-    - "Available to join immediately." added before "Resume attached." if it is missing"""
+    - "Available to join immediately." added before "Resume attached." if it is missing
+    - internships: the honest "join and grow with your team" line, after the "2+ years" line"""
     clean = clean_company(company)
     for raw in filter(None, {company, re.sub(r"\s*\([^)]*\)", "", company or "").strip()}):
         if clean and raw != clean:
@@ -295,6 +403,10 @@ def polish(subject: str, body: str, company: str | None) -> tuple[str, str]:
     subject = LEGAL_SUFFIX_RE.sub("", subject)
     # "at Foo Pvt. Ltd. as" -> "at Foo as", but "at Foo Pvt Ltd." keeps the sentence's full stop
     body = re.sub(r"(?<=[A-Za-z])[ ,]+(?:Pvt\.?|Private)\s*(?:Ltd|Limited)(?:\.(?=[ \t]*[a-z,]))?(?!\w)", "", body)
+    if internship and not re.search(r"grow with", body, re.IGNORECASE):
+        years = re.search(r"^.*2\+\s*years of experience.*$", body, re.IGNORECASE | re.MULTILINE)
+        if years:
+            body = body[:years.end()] + " " + GROW_LINE + body[years.end():]
     if not REQUIRED_PHRASES[AVAILABLE_LINE].search(body):
         match = re.search(r"^.*resume attached.*$", body, re.IGNORECASE | re.MULTILINE)
         if match:
@@ -369,6 +481,14 @@ def code_checks(subject: str, body: str, profile: dict, allowed_text: str = "") 
     spam = SPAM_RE.search(re.sub(r"feel free", "", full, flags=re.IGNORECASE))
     if spam:
         problems.append(f"Spam-like word: {spam.group(0)!r}")
+    bullets = [line.strip() for line in body.splitlines() if re.match(r"\s*[-•*]\s", line)]
+    names = source_names(profile)
+    if names:
+        if len(bullets) != 3:
+            problems.append(f"Needs exactly 3 bullets (has {len(bullets)})")
+        for bullet in bullets:
+            if not any(n.lower() in bullet.lower() for n in names):
+                problems.append(f"Bullet must name its project or company ({', '.join(names)}): {bullet[:60]!r}")
     for phrase, pattern in REQUIRED_PHRASES.items():
         if not pattern.search(body):
             problems.append(f'Missing "{phrase}"')
@@ -478,7 +598,7 @@ def _apply_classification(job: Job, c: Classification) -> str | None:
 
 def _polish_review(review: Review, job: Job) -> None:
     review.improved_subject, review.improved_body = polish(
-        review.improved_subject, review.improved_body, job.company)
+        review.improved_subject, review.improved_body, job.company, internship=is_internship(job.role))
 
 
 RELEVANCE_REJECTS = ("ai: not a software developer role", "ai: not my stack", "ai: location")

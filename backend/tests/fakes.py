@@ -98,8 +98,8 @@ CLASSIFY_OK = {"is_real_job_post": True, "is_recruiter_or_company": True, "role"
 
 GOOD_BODY = ("Hi Asha,\nI saw your LinkedIn post about the React Developer role at Acme.\n"
              "I have 2+ years of experience.\n"
-             "- Built BlogCraft with 8 CRUD endpoints\n- ~75% route coverage with Jest\n"
-             "- Django REST APIs at work\nGitHub: github.com/test\nAvailable to join immediately.\n"
+             "- Built BlogCraft with 8 CRUD endpoints\n- ~75% route coverage with Jest on BlogCraft\n"
+             "- Deployed BlogCraft with a React front end\nGitHub: github.com/test\nAvailable to join immediately.\n"
              "Resume attached.\n"
              "Test Person\n+91 1234567890\nlinkedin.com/in/test")
 

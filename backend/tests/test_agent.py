@@ -327,21 +327,62 @@ FULL_PROFILE = {
 }
 
 
-def test_profile_for_keeps_only_relevant_facts():
+def test_profile_for_keeps_contact_and_the_best_facts():
     job = Job(email="a@b.co", email_domain="b.co", technology="React, Node.js")
     small = agent.profile_for(FULL_PROFILE, job, "We need a React + Node.js developer")
     assert small["name"] == "Test Person" and small["github"] == "github.com/test"  # contact always
     assert "summary" not in small and "education" not in small and "email" not in small
-    assert set(small["skills"]) == {"React", "Node.js"}
-    assert small["experience"][0]["facts"] == ["Built React dashboards"]
-    assert [p["name"] for p in small["projects"]] == ["BlogCraft", "ShopPy"]  # best match first, max 2
-    assert len(agent._compact(small)) < len(agent._compact(FULL_PROFILE)) / 2
+    assert "skills" not in small                       # no loose skill lists to mash together
+    facts = small["facts"]
+    assert facts[0] == {"n": 1, "from": "Developer at Acme", "fact": "Built React dashboards"}
+    assert facts[1]["from"] == "BlogCraft project (React, Node.js, MongoDB)"
+    assert len(facts) == 3                              # exactly one per bullet
+    assert small["link"] == "Your post mentions React, which is the work I did at Acme."
+    assert len(agent._compact(small)) < len(agent._compact(FULL_PROFILE))
 
 
-def test_profile_for_without_known_tech_still_has_something():
+def test_vue_post_puts_vue_facts_first():
+    profile = dict(FULL_PROFILE, projects=[*FULL_PROFILE["projects"][:2],
+                                           {"name": "VueBoard", "stack": "Vue", "facts": ["Kanban board in Vue 3"]}])
+    job = Job(email="a@b.co", email_domain="b.co", technology="Vue 3, REST APIs")
+    facts = agent.profile_for(profile, job, "Frontend Developer (Vue 3)")["facts"]
+    assert facts[0]["from"].startswith("VueBoard")
+
+
+def test_facts_come_from_different_sources():
     job = Job(email="a@b.co", email_domain="b.co")
-    small = agent.profile_for(FULL_PROFILE, job, "We are hiring!")
-    assert small["skills"] and small["experience"][0]["facts"] == ["Built Django REST APIs", "Built React dashboards"]
+    facts = agent.profile_for(FULL_PROFILE, job, "We are hiring!")["facts"]
+    sources = [f["from"] for f in facts]
+    assert sources.count("Developer at Acme") <= 2 and len(set(sources)) >= 3
+
+
+def test_needles_understand_versions_and_generic_words():
+    job = Job(email="a@b.co", email_domain="b.co", technology="Vue 3, REST APIs, Full Stack, HTML5")
+    needles = agent._needles(job, "")
+    assert {"vue", "rest", "html"} <= needles and not needles & {"full", "stack", "apis"}
+
+
+def test_source_names():
+    assert agent.source_names({"projects": [{"name": "RFQ Marketplace - SecureParts"}],
+                               "experience": [{"company": "Accurate Source"}]}) == \
+        ["RFQ Marketplace", "SecureParts", "Accurate Source"]
+
+
+@pytest.mark.parametrize("bullets, problem", [
+    ("- Built BlogCraft with 8 CRUD endpoints\n- Skilled in HTML5, CSS3, and Python\n- BlogCraft again\n",
+     "Bullet must name its project or company"),
+    ("- Built BlogCraft with 8 CRUD endpoints\n", "Needs exactly 3 bullets (has 1)"),
+])
+def test_code_checks_bullets_must_be_real_named_facts(bullets, problem):
+    body = GOOD_BODY.replace("- Built BlogCraft with 8 CRUD endpoints\n- ~75% route coverage with Jest on "
+                             "BlogCraft\n- Deployed BlogCraft with a React front end\n", bullets)
+    assert any(problem in p for p in agent.code_checks("s", body, PROFILE)), agent.code_checks("s", body, PROFILE)
+
+
+def test_prompt_asks_for_one_fact_per_bullet_and_a_link_to_the_post():
+    assert "exactly ONE item of" in agent.WRITE_PROMPT
+    assert "PROFILE.link sentence word for word" in agent.WRITE_PROMPT and "Never mix skills" in agent.WRITE_PROMPT
+    assert "LogicParadise" not in agent.WRITE_PROMPT   # a real example got copied into wrong emails
 
 
 def test_trim_post_drops_hashtags_and_cuts_at_a_word():
@@ -500,3 +541,48 @@ def test_pipeline_saves_the_polished_email(setup, session):
     result = agent.run_pipeline(session, job.id)
     assert "Available to join immediately." in result.v2.body and "Pvt" not in result.v2.body
     assert json.loads(result.v2.reviewer_feedback)["code_check_problems"] == []
+
+
+REAL_LIKE_PROFILE = {
+    "projects": [{"name": "RFQ Marketplace - SecureParts", "stack": "MERN Stack",
+                  "facts": ["Built an RFQ marketplace with role-based access control via REST API"]},
+                 {"name": "BlogCraft", "stack": "MERN Stack",
+                  "facts": ["Built a full-stack MERN blog with JWT auth and an Express.js REST API"]}],
+    "experience": [{"role": "Web Developer Trainee", "company": "LogicParadise",
+                    "facts": ["Built UI components using Vue.js and Vuetify, integrating REST APIs"]},
+                   {"role": "Full Stack Web App Engineer", "company": "Accurate Source",
+                    "facts": ["Built an order lookup app with Django REST APIs on PostgreSQL"]}],
+}
+
+
+@pytest.mark.parametrize("tech, link, first", [
+    ("Vue 3, REST APIs", "Your post mentions Vue 3 and REST APIs, which is the work I did at LogicParadise.",
+     "Web Developer Trainee at LogicParadise"),
+    ("React.js, Node.js, Express.js", "Your post mentions Express.js and React.js, which I used to build BlogCraft.",
+     "BlogCraft project (MERN Stack)"),
+    ("Django, PostgreSQL", "Your post mentions Django and PostgreSQL, which is the work I did at Accurate Source.",
+     "Full Stack Web App Engineer at Accurate Source"),
+])
+def test_link_sentence_is_true_and_matches_the_post(tech, link, first):
+    job = Job(email="a@b.co", email_domain="b.co", technology=tech)
+    out = agent.profile_for(REAL_LIKE_PROFILE, job, "")
+    assert out["link"] == link and out["facts"][0]["from"] == first
+
+
+def test_react_job_never_links_to_the_vue_job():
+    job = Job(email="a@b.co", email_domain="b.co", technology="React.js, REST APIs")
+    assert "LogicParadise" not in agent.profile_for(REAL_LIKE_PROFILE, job, "")["link"]
+
+
+def test_no_matching_tech_means_no_link():
+    job = Job(email="a@b.co", email_domain="b.co", technology="Rust")
+    assert "link" not in agent.profile_for(REAL_LIKE_PROFILE, job, "")
+
+
+def test_polish_adds_the_grow_line_for_internships_only():
+    _, intern = agent.polish("s", GOOD_BODY, "Acme", internship=True)
+    assert "I have 2+ years of experience. I am applying because I want to join and grow with your team." in intern
+    _, job = agent.polish("s", GOOD_BODY, "Acme", internship=False)
+    assert "grow with" not in job
+    _, again = agent.polish("s", intern, "Acme", internship=True)
+    assert again.count("grow with") == 1
