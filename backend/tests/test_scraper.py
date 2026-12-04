@@ -201,7 +201,7 @@ def test_save_posts_lookups_do_not_grow_with_batch_size(session, engine):
     selects.clear()
     scraper.save_posts(session, posts(50, "b"))
     event.remove(engine, "before_cursor_execute", record)
-    assert len(selects) == small == 2  # one for hashes, one for emails
+    assert len(selects) == small == 3  # hashes, old-script emails, existing jobs
 
 
 # ---------- browser modes + --check-login (Playwright mocked) ----------
@@ -224,6 +224,7 @@ def test_chrome_profile_mode_uses_installed_chrome_with_old_args(monkeypatch, tm
     assert kwargs["args"] == scraper.OLD_LAUNCH_ARGS
     assert "--no-sandbox" not in kwargs["args"]
     assert not any("AutomationControlled" in a for a in kwargs["args"])
+    assert not any("IsolateOrigins" in a or "site-per-process" in a for a in kwargs["args"])
     assert kwargs["viewport"] == {"width": 1366, "height": 768}
     assert kwargs["headless"] is False
 

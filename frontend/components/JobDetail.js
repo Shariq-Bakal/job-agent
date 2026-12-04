@@ -45,6 +45,8 @@ export default function JobDetail({ id }) {
   const v1 = drafts.find((d) => d.version === 1);
   const v2 = drafts.find((d) => d.version === 2);
   const locked = LOCKED.includes(job.status);
+  // The old scripts already emailed this recruiter: the backend refuses to draft it.
+  const oldScript = job.reject_reason === "emailed by old script";
   const dirty = v2 && (subject !== v2.subject || body !== v2.body);
 
   // Wrap every action: one busy flag, one error box, reload afterwards.
@@ -106,7 +108,7 @@ export default function JobDetail({ id }) {
             "Rejected.")}>
           Reject
         </Button>
-        <Button variant="plain" busy={busy === "rerun"} disabled={locked}
+        <Button variant="plain" busy={busy === "rerun"} disabled={locked || oldScript}
           onClick={() => act("rerun", () => draftJob(id), "AI pipeline finished.")}>
           Re-run AI
         </Button>

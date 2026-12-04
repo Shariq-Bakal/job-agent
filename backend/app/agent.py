@@ -16,6 +16,7 @@ from sqlmodel import Session, delete, select
 from app import llm
 from app.config import settings
 from app.models import EmailDraft, Job, JobStatus, RawPost
+from app.old_sent import emailed_by_old_script
 
 log = logging.getLogger(__name__)
 
@@ -291,6 +292,8 @@ def _run_pipeline(session: Session, job_id: int) -> PipelineResult:
         raise PipelineError(f"Job {job_id} not found")
     if job.status in BLOCKED_STATUSES:
         raise PipelineError(f"Job {job_id} is already {job.status.value}; not drafting again")
+    if emailed_by_old_script(session, job.email):
+        raise PipelineError(f"{job.email} was already emailed by the old script; not drafting")
     profile = load_profile()  # fail early, before spending LLM calls
     raw = session.get(RawPost, job.raw_post_id) if job.raw_post_id else None
     post_text = raw.text if raw else ""

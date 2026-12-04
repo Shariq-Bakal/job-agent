@@ -5,6 +5,7 @@ from sqlmodel import Session, func, select
 from app.db import get_session
 from app.filters import normalize_email, text_hash
 from app.models import EmailDraft, Job, JobStatus, RawPost
+from app.old_sent import OLD_SCRIPT_REASON, emailed_by_old_script
 from app.schemas import JobCreate, JobDetail, JobList, JobUpdate
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
@@ -80,6 +81,8 @@ def create_job(data: JobCreate, session: Session = Depends(get_session)):
         company=data.company,
         raw_post_id=raw_post_id,
     )
+    if emailed_by_old_script(session, email):
+        job.status, job.reject_reason = JobStatus.rejected, OLD_SCRIPT_REASON
     session.add(job)
     try:
         session.commit()

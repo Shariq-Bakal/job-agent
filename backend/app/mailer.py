@@ -5,7 +5,7 @@ Safety rules (all from .env):
   - ONE SMTP connection per run (the old code logged in for every email)
   - DAILY_LIMIT per calendar day, PER_DOMAIN_LIMIT per company per day
   - random MIN..MAX delay between emails
-  - never email an address twice
+  - never email an address twice (including addresses the old scripts emailed)
   - wrong password -> stop now; refused address -> mark bounced; 3 network errors in a row -> stop
 """
 import logging
@@ -24,6 +24,7 @@ from sqlmodel import Session, func, select
 from app import db
 from app.config import settings
 from app.models import Application, ApplicationStatus, EmailDraft, Job, JobStatus
+from app.old_sent import emailed_by_old_script
 
 log = logging.getLogger(__name__)
 
@@ -135,6 +136,8 @@ def already_emailed(session: Session, email: str) -> bool:
 
 def skip_reason(session: Session, job: Job) -> str | None:
     """Why this job can't be sent right now, or None if it can."""
+    if emailed_by_old_script(session, job.email):
+        return "already emailed by the old script"
     if already_emailed(session, job.email):
         return "already emailed"
     if job.email_domain not in FREE_MAIL_DOMAINS and \

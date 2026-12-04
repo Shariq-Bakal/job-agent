@@ -314,11 +314,13 @@ already holds those cookies".
   - the caches. Chrome rebuilds them, and leaving them out cut the copy from 1.7 GB to 40 MB.
 - **Almost the same launch as before:** `open_browser()` uses the old
   `BrowserManager.setup()` arguments (`OLD_LAUNCH_ARGS`, viewport 1366×768, 30 s default
-  timeout), minus two unsafe flags:
+  timeout), minus three unsafe flags:
   - `--no-sandbox` turned off Chrome's security sandbox, which stops a malicious page
     from reaching your computer.
   - `--disable-blink-features=AutomationControlled` hid from LinkedIn that a script was
     driving the browser.
+  - `--disable-features=IsolateOrigins,site-per-process` turned off site isolation, which
+    keeps one website from reading another website's data in memory.
   - The old code actually ran Playwright's **bundled Chromium**. Now it runs your installed
     **Google Chrome** (`channel="chrome"`).
   - The cookies still work because Playwright starts both browsers with
@@ -589,6 +591,37 @@ connection. It prints the email and saves an `Application` with status `dry_run`
 test the whole flow (approve, queue, tracker, follow-ups) without a single real email. Dry-run
 rows only count toward limits *while* DRY_RUN is on, and the job stays `approved`, so after
 you set `DRY_RUN=false` the same jobs are really sent once.
+
+## Addresses the old scripts already emailed
+The old scripts kept a list of every address they emailed (`sent_emails_tech.json` and
+`sent_emails.json`). `scripts/import_old_sent.py` reads both files once. It lowercases and
+trims each address, removes duplicates, and saves them in the `PreviouslyEmailed` table.
+In the first import, 12,384 entries became 12,193 unique addresses.
+- **Why a separate table** instead of fake `Application` rows: an `Application` must point to a
+  real `Job`, and fake rows would show up in the Tracker, stats and daily-limit counts.
+  One column, `email`, as the **primary key** is all we need.
+- **Safe to run twice:** the script first asks the database which addresses already exist and
+  only inserts the rest. The primary key would block duplicates anyway.
+- **Where it's checked:** `skip_reason()` calls `emailed_by_old_script()` for every job right
+  before it is sent, in dry runs as well as real sends. The skip reason is "already emailed
+  by the old script".
+
+Node comparison: it's like a Mongo collection with `_id: email`. Inserting the same `_id`
+twice is impossible.
+
+**Rejected up front, too** (`app/old_sent.py`, one shared helper used in 4 places):
+1. **Scraper:** `save_posts()` checks every email right after `evaluate_post()`, in one query
+   per batch. A match becomes `rejected` with the reason "emailed by old script", and such a
+   job is never reopened. `evaluate_post()` stays a pure function without a database, which
+   is why the check sits right after it and not inside it.
+2. **`POST /jobs`** (manual add): the same rule applies.
+3. **Draft route / batch:** `_run_pipeline()` refuses with a 409 **before** any AI call, so
+   no Groq/xAI money is spent. The "Re-run AI" button is disabled for these jobs.
+4. **Mailer:** the last safety net (see above).
+
+`scripts/reject_old_script_jobs.py` was a one-time fix for jobs scraped before the import. It
+changed 19 `new` jobs to `rejected`. It never touches jobs that were already sent, and it keeps
+the original reason on jobs that were already rejected.
 
 ## The 3 most important pieces of code
 1. **The order of the `except` blocks in `_send_one`**
@@ -964,7 +997,7 @@ one SMTP connection, and enforces daily and per-company limits with random delay
 
 I measured performance on 50,000 seeded jobs. A composite index halved a filtered query, and
 removing an index that misled SQLite's planner sped up the tracker. Batching commits and
-enabling WAL took saving 200 posts from 41 seconds to 0.2. There are 200 tests, with every
+enabling WAL took saving 200 posts from 41 seconds to 0.2. There are 212 tests, with every
 external service mocked, plus an end-to-end test."
 
 ---

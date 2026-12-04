@@ -63,14 +63,14 @@ naming the missing setting.
                  ▼
              /tracker: follow-ups due, replied / interview / rejected / bounced
 
- Frontend (Next.js, :3000) ──fetch + X-Job-Agent header──► FastAPI (:8000) ──► SQLite (backend/data/job_agent.db)
+ Frontend (Next.js, :3000) ──fetch + X-Job-Agent header──► FastAPI (:8000) ──► SQLite (backend/job_agent.db)
 ```
 
 | Folder | What's inside |
 |---|---|
 | `backend/app/` | `config`, `db`, `models`, `schemas`, `filters`, `scraper`, `llm`, `agent`, `mailer`, `security`, `timing`, `routes/` |
-| `backend/tests/` | 200 tests; LLMs, Gmail and LinkedIn are always mocked |
-| `backend/scripts/` | performance seeding and benchmarks (Part F) |
+| `backend/tests/` | 212 tests; LLMs, Gmail and LinkedIn are always mocked |
+| `backend/scripts/` | performance seeding and benchmarks (Part F), `import_old_sent.py` + `reject_old_script_jobs.py` (one-time imports/fixes for the old scripts' sent lists) |
 | `frontend/` | Dashboard, Jobs, Job detail, Tracker |
 
 ## `.env` settings
@@ -84,11 +84,11 @@ naming the missing setting.
 | `FOLLOW_UP_DAYS` | `6` | `follow_up_on` = sent date + this |
 | `MAX_YEARS_EXPERIENCE` | `3` | Jobs asking for more are rejected |
 | `ALLOWED_LOCATIONS` | empty | Comma list, e.g. `remote,bangalore`. Empty = anywhere |
-| `SCRAPE_SEARCHES` | 7 searches | Comma list of LinkedIn search terms |
+| `SCRAPE_SEARCHES` | 9 searches | Comma list of LinkedIn search terms |
 | `BROWSER_MODE` | `chrome_profile` | `chrome_profile` = installed Google Chrome + `data/chrome_profile`; `chromium` = Playwright Chromium + `data/browser_profile` |
 | `MAX_MINUTES_PER_SEARCH` | `2` | Per search; stops earlier after 30 s with nothing new |
 | `RESUME_PATH`, `PROFILE_PATH` | `data/...` | Relative to `backend/` |
-| `DATABASE_URL` | `backend/data/job_agent.db` | SQLite file |
+| `DATABASE_URL` | `backend/job_agent.db` | SQLite file |
 
 ## Safety features
 
@@ -108,7 +108,7 @@ naming the missing setting.
 ## Tests and checks
 
 ```bash
-cd backend && .venv/bin/python -m pytest -q   # 200 tests
+cd backend && .venv/bin/python -m pytest -q   # 212 tests
 cd frontend && npm run lint && npm run build
 ```
 

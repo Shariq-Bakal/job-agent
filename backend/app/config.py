@@ -11,7 +11,8 @@ DATA_DIR = BACKEND_DIR / "data"
 
 DEFAULT_SEARCHES = (
     "react hiring,node.js hiring,mern hiring,full stack developer hiring,"
-    "frontend developer hiring,django hiring,javascript developer hiring"
+    "frontend developer hiring,django hiring,javascript developer hiring,"
+    "python developer hiring,vue hiring"
 )
 
 
@@ -34,7 +35,7 @@ class Settings(BaseSettings):
     )
 
     # Database
-    DATABASE_URL: str = f"sqlite:///{DATA_DIR / 'job_agent.db'}"
+    DATABASE_URL: str = f"sqlite:///{BACKEND_DIR / 'job_agent.db'}"
 
     # LLMs
     GROQ_API_KEY: str = ""

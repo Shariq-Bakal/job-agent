@@ -22,8 +22,9 @@ from sqlmodel import Session, select
 
 from app import db
 from app.config import settings
-from app.filters import evaluate_post, text_hash
+from app.filters import FilterResult, evaluate_post, text_hash
 from app.models import Job, JobStatus, RawPost
+from app.old_sent import OLD_SCRIPT_REASON, old_script_emails
 
 log = logging.getLogger(__name__)
 
@@ -162,6 +163,7 @@ def save_posts(session: Session, posts: list[dict]) -> dict:
     - Same post seen before (text_hash)  -> skipped as duplicate
     - Email already has a Job            -> RawPost saved, no new Job
       (except: a REJECTED job is re-opened if this newer post passes)
+    - Email was emailed by the old scripts -> Job is rejected ("emailed by old script")
 
     Performance (Part F): a fixed number of queries per batch, not per post.
     """
@@ -180,6 +182,9 @@ def save_posts(session: Session, posts: list[dict]) -> dict:
     results = [evaluate_post(r.text, settings, extra_text=f"{r.author or ''} {r.headline or ''}")
                for r in raws]
     emails = {r.email for r in results if r.email}
+    # The filters are pure functions (no database), so this database check comes right after.
+    old = old_script_emails(session, emails)
+    results = [reject_old_script(r) if r.email in old else r for r in results]
     jobs_by_email = {j.email: j for j in session.exec(select(Job).where(Job.email.in_(emails))).all()}
 
     # 3. Create / update jobs in memory, then ONE commit (each commit waits for the disk).
@@ -187,6 +192,12 @@ def save_posts(session: Session, posts: list[dict]) -> dict:
         counts[_save_job(session, raw, result, jobs_by_email)] += 1
     session.commit()
     return counts
+
+
+def reject_old_script(result: FilterResult) -> FilterResult:
+    """Same result, but rejected: the old scripts already emailed this address."""
+    return FilterResult(passed=False, reason=OLD_SCRIPT_REASON, email=result.email,
+                        technologies=result.technologies, min_years=result.min_years)
 
 
 def _new_posts(session: Session, posts: list[dict], counts: dict) -> list[tuple]:
@@ -235,12 +246,13 @@ def _fill_job(job: Job, raw: RawPost, result) -> None:
 
 # ---------- browser ----------
 
-# The old extractor's BrowserManager.setup() launch arguments, minus two unsafe ones:
-# --no-sandbox (turns off Chrome's security sandbox) and
-# --disable-blink-features=AutomationControlled (hides automation from the website).
+# The old extractor's BrowserManager.setup() launch arguments, minus three unsafe ones:
+# --no-sandbox (turns off Chrome's security sandbox),
+# --disable-blink-features=AutomationControlled (hides automation from the website) and
+# --disable-features=IsolateOrigins,site-per-process (turns off site isolation, which keeps
+# one website from reading another website's data in memory).
 OLD_LAUNCH_ARGS = [
     "--no-first-run",
-    "--disable-features=IsolateOrigins,site-per-process",
     "--disable-background-timer-throttling",
     "--disable-backgrounding-occluded-windows",
     "--disable-renderer-backgrounding",

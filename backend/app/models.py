@@ -85,3 +85,12 @@ class Application(SQLModel, table=True):
     # made SQLite skip the much better sent_at index (6.2 ms -> 0.4 ms without it).
     status: ApplicationStatus = Field(default=ApplicationStatus.sent)
     notes: str | None = None
+
+
+class PreviouslyEmailed(SQLModel, table=True):
+    """Addresses emailed BEFORE this app existed (by the old scripts).
+    The mailer never sends to an address in this table.
+    Filled once by: python -m scripts.import_old_sent"""
+    email: str = Field(primary_key=True)  # lowercased; primary key = no duplicates possible
+    source: str = "old_script"
+    imported_at: datetime = Field(default_factory=utcnow)
