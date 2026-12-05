@@ -245,10 +245,10 @@ def test_ten_in_author_headline_is_blocked():
 
 
 def test_location():
-    assert f.matches_location("anything", [])
-    assert f.matches_location("Remote role", ["remote", "pune"])
-    assert not f.matches_location("Based in Mumbai", ["remote", "pune"])
-    assert f.matches_location("Punearia", ["pune"])  # not a known place -> the AI check decides
+    assert f.location_problem("anything", []) is None
+    assert f.location_problem("Remote role", ["remote", "pune"]) is None
+    assert f.location_problem("Based in Mumbai", ["remote", "pune"]) is not None
+    assert f.location_problem("Punearia", ["pune"]) is None  # not a known place -> the AI check decides
 
 
 def test_location_rejection_in_evaluate():

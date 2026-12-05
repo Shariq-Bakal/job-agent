@@ -1,161 +1,150 @@
-"""Rule-based post filters. No AI, no database: every function is pure
-(same input -> same output), which makes them easy to test.
+"""Rule-based post filters: pure functions, no AI and no database.
 
-These fix the bugs listed in OLD_SYSTEM_REVIEW.md."""
+Every regex is compiled once at import. evaluate_post() runs on every scraped post,
+so per-call compiling (or re-escaping keyword lists) would dominate its cost.
+"""
 
 import hashlib
 import re
 import unicodedata
 from dataclasses import dataclass, field
+from functools import lru_cache
+from typing import Protocol
 
-# ---------- emails ----------
+# ---------- text clean-up ----------
 
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 URL_RE = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
+HASHTAG_RE = re.compile(r"#([A-Za-z][A-Za-z0-9]*)")
+CAMEL_CASE_GAP_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+EMOJI_RE = re.compile(r"[^\w\s&/+#.,:;!?()|\[\]'’\-–]")
 
 FILE_ENDINGS = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".pdf")
 BLOCKED_EMAIL_PARTS = (
-    "example.",
-    "domain.com",
-    "yourname",
-    "your.email",
-    "youremail",
-    "email.com",
-    "test@",
-    "noreply",
-    "no-reply",
-    "donotreply",
-    "sentry",
-    "wixpress",
-)
+    "example.", "domain.com", "yourname", "your.email", "youremail", "email.com",
+    "test@", "noreply", "no-reply", "donotreply", "sentry", "wixpress",
+)  # fmt: skip
 
 
 def normalize_email(email: str) -> str:
-    """'  HR@Acme.com. ' -> 'hr@acme.com'"""
-    email = email.strip().lower()
-    if email.startswith("mailto:"):
-        email = email[len("mailto:") :]
+    """Lower-case and strip 'mailto:' and a trailing dot."""
+    email = email.strip().lower().removeprefix("mailto:")
     return email.rstrip(".")
 
 
 def is_valid_email(email: str) -> bool:
     """False for image names, placeholders and system addresses."""
-    if not EMAIL_RE.fullmatch(email):
-        return False
-    if email.endswith(FILE_ENDINGS):
+    if not EMAIL_RE.fullmatch(email) or email.endswith(FILE_ENDINGS):
         return False
     return not any(part in email for part in BLOCKED_EMAIL_PARTS)
 
 
 def extract_emails(text: str) -> list[str]:
-    """All valid, normalized, unique emails in the order they appear."""
-    found = []
-    for raw in EMAIL_RE.findall(text):
-        email = normalize_email(raw)
-        if is_valid_email(email) and email not in found:
-            found.append(email)
-    return found
+    """Valid, normalized, unique emails in the order they appear."""
+    normalized = (normalize_email(raw) for raw in EMAIL_RE.findall(text))
+    return list(dict.fromkeys(email for email in normalized if is_valid_email(email)))
 
 
-def normalize_text(text: str) -> str:
-    """LinkedIn "bold" text (𝗪𝗲𝗯 𝗗𝗲𝘃𝗲𝗹𝗼𝗽𝗲𝗿) uses special Unicode letters that regexes can't see.
-    NFKC turns them back into normal letters: 'Web Developer'."""
+def normalize_text(text: str | None) -> str:
+    """Turn LinkedIn "bold" Unicode letters (𝗪𝗲𝗯) back into plain letters."""
     return unicodedata.normalize("NFKC", text or "")
 
 
 def split_hashtags(text: str) -> str:
-    """'#SeniorFrontendEngineer' -> 'Senior Frontend Engineer' (so titles in hashtags count)."""
-    return re.sub(
-        r"#([A-Za-z][A-Za-z0-9]*)", lambda m: re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", m.group(1)), text
-    )
+    """'#FrontendEngineer' -> 'Frontend Engineer', so titles inside hashtags count."""
+    return HASHTAG_RE.sub(lambda m: CAMEL_CASE_GAP_RE.sub(" ", m.group(1)), text)
 
 
 def strip_emails_and_urls(text: str) -> str:
-    """Remove emails and links so 'jobs@acme.net' doesn't look like '.NET'."""
-    text = normalize_text(text)
-    return URL_RE.sub(" ", EMAIL_RE.sub(" ", text))
+    """Remove emails and links, so 'jobs@acme.net' doesn't read as '.NET'."""
+    return URL_RE.sub(" ", EMAIL_RE.sub(" ", normalize_text(text)))
 
 
-def _has_any(patterns: list[str], text: str, flags=re.IGNORECASE) -> str | None:
-    """Return the first regex pattern that matches, or None."""
-    for pattern in patterns:
-        match = re.search(pattern, text, flags)
-        if match:
-            return match.group(0)
-    return None
+def _word_pattern(word: str) -> str:
+    # Like \b, but also correct for words that end in "." ("node.js", "u.s.").
+    return r"(?<![\w])" + re.escape(word) + r"(?![\w])"
+
+
+def _any_word_re(words: tuple[str, ...], flags: int = re.IGNORECASE) -> re.Pattern[str]:
+    return re.compile("|".join(_word_pattern(w) for w in words), flags)
+
+
+def _mentions(words: tuple[str, ...], lowered: str) -> bool:
+    # A substring test is ~6x cheaper than the whole-word regex, so the regex only runs
+    # for words that actually appear in the post.
+    return any(word.lower() in lowered for word in words)
 
 
 # ---------- job seeker vs hiring ----------
 
-SEEKER_PATTERNS = [
-    r"\bopen to work\b",
-    r"#opentowork\b",
-    r"\bi am looking for\b",
-    r"\bi'm looking for\b",
-    r"\bim looking for\b",
-    r"\bseeking new\b",
-    r"\blooking for new opportunit",
-    r"\bmy resume\b",
-    r"\bmy cv\b",
-    r"\bhire me\b",
+# Every seeker pattern contains one of these words, so posts without them skip the regex.
+SEEKER_WORDS = ("open to work", "opentowork", "looking for", "seeking new", "my resume", "my cv",
+                "hire me", "actively")  # fmt: skip
+SEEKER_RE = re.compile(
+    r"\bopen to work\b|#opentowork\b|\bi am looking for\b|\bi'm looking for\b|\bim looking for\b|"
+    r"\bseeking new\b|\blooking for new opportunit|\bmy resume\b|\bmy cv\b|\bhire me\b|"
     r"\bi am actively (?:seeking|looking)\b",
-]
+    re.IGNORECASE,
+)
+# "looking for" or "opportunity" alone are not hiring phrases.
+HIRING_RE = re.compile(
+    r"\bhiring\b|\bwe(?: are|'re) looking\b|\bvacanc(?:y|ies)\b|\bopenings?\b|"
+    r"\b(?:send|share|drop|mail) (?:your|us your|me your) (?:cv|resume|profile)|\bapply\b|"
+    r"\bjoin our team\b|\bwalk[- ]in\b|\bimmediate joiners?\b",
+    re.IGNORECASE,
+)
 
 
 def is_job_seeker_post(text: str) -> bool:
     """True if the post is written BY someone looking for a job."""
-    return _has_any(SEEKER_PATTERNS, text.replace("’", "'")) is not None
-
-
-HIRING_PATTERNS = [
-    r"\bhiring\b",
-    r"\bwe(?: are|'re) looking\b",
-    r"\bvacanc(?:y|ies)\b",
-    r"\bopenings?\b",
-    r"\b(?:send|share|drop|mail) (?:your|us your|me your) (?:cv|resume|profile)",
-    r"\bapply\b",
-    r"\bjoin our team\b",
-    r"\bwalk[- ]in\b",
-    r"\bimmediate joiners?\b",
-]
+    text = text.replace("’", "'")
+    return _mentions(SEEKER_WORDS, text.lower()) and SEEKER_RE.search(text) is not None
 
 
 def has_hiring_signal(text: str) -> bool:
-    """Needs a real hiring phrase. 'looking for' / 'opportunity' alone don't count."""
-    return _has_any(HIRING_PATTERNS, text.replace("’", "'")) is not None
+    """True if the post contains a real hiring phrase."""
+    return HIRING_RE.search(text.replace("’", "'")) is not None
 
 
 # ---------- reject words ----------
 
-REJECT_PATTERNS = {
-    "senior": r"\bsenior\b",
-    "sr.": r"\bsr\b\.?",
-    "lead": r"\blead\b",
-    "principal": r"\bprincipal\b",
-    "architect": r"\barchitect\b",
-    "manager": r"\bmanager\b",
-    "unpaid": r"\bunpaid\b",
-    "sales": r"\bsales\b",
-    "c2c": r"\bc2c\b",
-    "w2": r"\bw2\b",
-    "h1b": r"\bh-?1b\b",
-    "usc/gc": r"\busc\s*/\s*gc\b",
-    "angular": r"\bangular(?:js)?\b",
-    ".net": r"(?<![\w.])(?:asp)?\.net\b|\bdot ?net\b",
-}
-# Common phrases that contain a reject word but are fine.
-HARMLESS_PHRASES = [r"\bhiring manager\b", r"\breporting manager\b"]
+# Checked in this order; the first match is the reason shown to the user.
+# (word, substrings the pattern can't match without, whole-word pattern)
+REJECT_WORDS = [
+    (word, needles, re.compile(pattern, re.IGNORECASE))
+    for word, needles, pattern in [
+        ("senior", ("senior",), r"\bsenior\b"),
+        ("sr.", ("sr",), r"\bsr\b\.?"),
+        ("lead", ("lead",), r"\blead\b"),
+        ("principal", ("principal",), r"\bprincipal\b"),
+        ("architect", ("architect",), r"\barchitect\b"),
+        ("manager", ("manager",), r"\bmanager\b"),
+        ("unpaid", ("unpaid",), r"\bunpaid\b"),
+        ("sales", ("sales",), r"\bsales\b"),
+        ("c2c", ("c2c",), r"\bc2c\b"),
+        ("w2", ("w2",), r"\bw2\b"),
+        ("h1b", ("h1b", "h-1b"), r"\bh-?1b\b"),
+        ("usc/gc", ("usc",), r"\busc\s*/\s*gc\b"),
+        ("angular", ("angular",), r"\bangular(?:js)?\b"),
+        (".net", (".net", "dot net", "dotnet"), r"(?<![\w.])(?:asp)?\.net\b|\bdot ?net\b"),
+    ]
+]
+# Phrases that contain a reject word but are fine.
+HARMLESS_PHRASES_RE = re.compile(r"\bhiring manager\b|\breporting manager\b", re.IGNORECASE)
 
 
 def find_reject_word(text: str) -> str | None:
     """The first reject word found (whole words only), or None."""
-    clean = strip_emails_and_urls(text)
-    for phrase in HARMLESS_PHRASES:
-        clean = re.sub(phrase, " ", clean, flags=re.IGNORECASE)
-    for word, pattern in REJECT_PATTERNS.items():
-        if re.search(pattern, clean, re.IGNORECASE):
-            return word
-    return None
+    clean = HARMLESS_PHRASES_RE.sub(" ", strip_emails_and_urls(text))
+    lowered = clean.lower()
+    return next(
+        (
+            word
+            for word, needles, pattern in REJECT_WORDS
+            if _mentions(needles, lowered) and pattern.search(clean)
+        ),
+        None,
+    )
 
 
 # ---------- years of experience ----------
@@ -164,249 +153,141 @@ _YEARS = r"\s*\+?\s*(?:years?|yrs?)\b(?!\s*(?:ago|old))"
 RANGE_RE = re.compile(r"\b(\d{1,2})\s*(?:-|–|to)\s*\d{1,2}" + _YEARS, re.IGNORECASE)
 SINGLE_RE = re.compile(r"\b(\d{1,2})" + _YEARS, re.IGNORECASE)
 FRESHER_RE = re.compile(r"\bfreshers?\b|\bentry[- ]level\b", re.IGNORECASE)
+MAX_PLAUSIBLE_YEARS = 40  # "100 years of history" is not an experience requirement
 
 
 def min_years_required(text: str) -> int | None:
-    """'3-5 years' -> 3, '5+ yrs' -> 5, '2 to 4 years' -> 2, 'freshers' -> 0, nothing -> None.
-    If several roles are listed, the smallest number wins (the AI checks again later)."""
+    """'3-5 years' -> 3, '5+ yrs' -> 5, 'freshers' -> 0, nothing -> None (smallest wins)."""
+    lowered = text.lower()
+    if "yr" not in lowered and "year" not in lowered:  # both patterns need one of these
+        return 0 if FRESHER_RE.search(text) else None
     numbers = [int(n) for n in RANGE_RE.findall(text)]
-    # Remove ranges first so '3-5 years' doesn't also count as '5 years'.
+    # Remove the ranges first, so '3-5 years' doesn't also count as '5 years'.
     numbers += [int(n) for n in SINGLE_RE.findall(RANGE_RE.sub(" ", text))]
-    numbers = [n for n in numbers if n <= 40]
+    numbers = [n for n in numbers if n <= MAX_PLAUSIBLE_YEARS]
     if numbers:
         return min(numbers)
-    if FRESHER_RE.search(text):
-        return 0
-    return None
+    return 0 if FRESHER_RE.search(text) else None
 
 
 # ---------- technologies ----------
 
-# Canonical name -> spellings. Bare "express" is left out: "express your interest".
+# Canonical name -> spellings. Bare "express" is left out ("express your interest"), and bare
+# "vue" too: it is French for "view" and "Pearson VUE" is an exam centre. A capitalised "Vue"
+# is matched case-sensitively instead.
 TECH_KEYWORDS = {
-    "React": ["react", "reactjs", "react.js"],
-    "Next.js": ["next.js", "nextjs"],
-    "Node.js": ["node", "nodejs", "node.js"],
-    "Express": ["express.js", "expressjs", "express js"],
-    "MongoDB": ["mongodb", "mongo db", "mongoose"],
-    "MERN": ["mern"],
-    "JavaScript": ["javascript"],
-    "Django": ["django", "drf"],
-    "Python": ["python"],
-    # Bare "vue" is NOT here: it's French for "view" ("en vue de") and "Pearson VUE" is an
-    # exam centre. Capitalised "Vue" is matched separately (CASE_SENSITIVE_KEYWORDS).
-    "Vue.js": ["vuejs", "vue.js", "vue js", "vue3", "vue 3", "vue2", "vue 2", "nuxt", "nuxt.js"],
-    "Full Stack": ["full stack", "full-stack", "fullstack"],
-    "Frontend": ["frontend", "front-end", "front end"],
-    "Backend": ["backend", "back-end", "back end"],
+    "React": ("react", "reactjs", "react.js"),
+    "Next.js": ("next.js", "nextjs"),
+    "Node.js": ("node", "nodejs", "node.js"),
+    "Express": ("express.js", "expressjs", "express js"),
+    "MongoDB": ("mongodb", "mongo db", "mongoose"),
+    "MERN": ("mern",),
+    "JavaScript": ("javascript",),
+    "Django": ("django", "drf"),
+    "Python": ("python",),
+    "Vue.js": ("vuejs", "vue.js", "vue js", "vue3", "vue 3", "vue2", "vue 2", "nuxt", "nuxt.js"),
+    "Full Stack": ("full stack", "full-stack", "fullstack"),
+    "Frontend": ("frontend", "front-end", "front end"),
+    "Backend": ("backend", "back-end", "back end"),
+}
+CASE_SENSITIVE_KEYWORDS = {"Vue.js": ("Vue",)}
+TECH_PATTERNS = [
+    (name, spellings, _any_word_re(spellings), CASE_SENSITIVE_KEYWORDS.get(name, ()))
+    for name, spellings in TECH_KEYWORDS.items()
+]
+EXACT_CASE_PATTERNS = {
+    word: _any_word_re((word,), 0) for words in CASE_SENSITIVE_KEYWORDS.values() for word in words
 }
 
 
-def _word_pattern(word: str) -> str:
-    # (?<![\w]) and (?![\w]) work like \b but also behave with words ending in "."
-    return r"(?<![\w])" + re.escape(word) + r"(?![\w])"
-
-
-CASE_SENSITIVE_KEYWORDS = {"Vue.js": ["Vue"]}  # "Vue" yes; "vue" / "VUE" no
-
-
-def detect_technologies(text: str, keywords: dict[str, list[str]] | None = None) -> list[str]:
-    """Technologies mentioned as WHOLE words. 'reaction' is not React."""
-    custom = keywords is not None
-    keywords = keywords or TECH_KEYWORDS
+def detect_technologies(text: str) -> list[str]:
+    """Technologies mentioned as whole words ('reaction' is not React)."""
     clean = strip_emails_and_urls(text)
-    found = []
-    for name, spellings in keywords.items():
-        if any(re.search(_word_pattern(s), clean, re.IGNORECASE) for s in spellings) or (
-            not custom
-            and any(re.search(_word_pattern(s), clean) for s in CASE_SENSITIVE_KEYWORDS.get(name, []))
-        ):
-            found.append(name)
-    return found
+    lowered = clean.lower()
+    return [
+        name
+        for name, spellings, pattern, exact_case in TECH_PATTERNS
+        if (_mentions(spellings, lowered) and pattern.search(clean))
+        or any(word in clean and EXACT_CASE_PATTERNS[word].search(clean) for word in exact_case)
+    ]
 
 
-# ---------- TEN, location, hash ----------
+# ---------- TEN posts ----------
+
+TEN_ACRONYM_RE = re.compile(r"\bTEN\b|\bT\.E\.N\b")  # case-sensitive: "ten openings" is fine
+TEN_NAME_RE = re.compile(r"the entrepreneurship network", re.IGNORECASE)
 
 
 def is_ten_post(text: str) -> bool:
-    """Block 'The Entrepreneurship Network'. 'TEN' is matched CASE-SENSITIVELY,
-    so 'we have ten openings' is fine."""
-    if re.search(r"\bTEN\b|\bT\.E\.N\b", text):
-        return True
-    return re.search(r"the entrepreneurship network", text, re.IGNORECASE) is not None
+    """True for posts from 'The Entrepreneurship Network'."""
+    return bool(TEN_ACRONYM_RE.search(text) or TEN_NAME_RE.search(text))
 
 
-def matches_location(text: str, allowed: list[str]) -> bool:
-    """True if the location is OK (see location_problem)."""
-    return location_problem(text, allowed) is None
+# ---------- location ----------
 
-
-# Places that mean "not remote and not J&K" when the post doesn't say remote.
-OTHER_PLACES = [
-    # India (cities and states)
-    "bangalore",
-    "bengaluru",
-    "pune",
-    "hyderabad",
-    "chennai",
-    "mumbai",
-    "navi mumbai",
-    "thane",
-    "delhi",
-    "new delhi",
-    "delhi ncr",
-    "ncr",
-    "noida",
-    "greater noida",
-    "gurgaon",
-    "gurugram",
-    "kolkata",
-    "ahmedabad",
-    "jaipur",
-    "indore",
-    "kochi",
-    "cochin",
-    "chandigarh",
-    "mohali",
-    "coimbatore",
-    "trivandrum",
-    "thiruvananthapuram",
-    "lucknow",
-    "bhubaneswar",
-    "nagpur",
-    "vadodara",
-    "surat",
-    "mysore",
-    "mysuru",
-    "mangalore",
-    "visakhapatnam",
-    "vizag",
-    "bhopal",
-    "dehradun",
-    "ludhiana",
-    "kanpur",
-    "patna",
-    "ranchi",
-    "raipur",
-    "guwahati",
-    "goa",
-    "madurai",
-    "nashik",
-    "rajkot",
-    "vijayawada",
-    "haryana",
-    "maharashtra",
-    "karnataka",
-    "tamil nadu",
-    "kerala",
-    "telangana",
-    "gujarat",
-    "punjab",
-    "rajasthan",
-    "west bengal",
-    "uttar pradesh",
+# Places that mean "onsite somewhere I won't work" when the post doesn't say remote.
+# Order matters: the first one found is the reason shown.
+OTHER_PLACES = (
+    # India
+    "bangalore", "bengaluru", "pune", "hyderabad", "chennai", "mumbai", "navi mumbai", "thane",
+    "delhi", "new delhi", "delhi ncr", "ncr", "noida", "greater noida", "gurgaon", "gurugram",
+    "kolkata", "ahmedabad", "jaipur", "indore", "kochi", "cochin", "chandigarh", "mohali",
+    "coimbatore", "trivandrum", "thiruvananthapuram", "lucknow", "bhubaneswar", "nagpur",
+    "vadodara", "surat", "mysore", "mysuru", "mangalore", "visakhapatnam", "vizag", "bhopal",
+    "dehradun", "ludhiana", "kanpur", "patna", "ranchi", "raipur", "guwahati", "goa", "madurai",
+    "nashik", "rajkot", "vijayawada", "haryana", "maharashtra", "karnataka", "tamil nadu",
+    "kerala", "telangana", "gujarat", "punjab", "rajasthan", "west bengal", "uttar pradesh",
     # abroad
-    "oman",
-    "muscat",
-    "sohar",
-    "ibra",
-    "uae",
-    "dubai",
-    "abu dhabi",
-    "sharjah",
-    "saudi",
-    "ksa",
-    "riyadh",
-    "jeddah",
-    "qatar",
-    "doha",
-    "kuwait",
-    "bahrain",
-    "usa",
-    "u.s.",
-    "united states",
-    "uk",
-    "united kingdom",
-    "london",
-    "canada",
-    "toronto",
-    "germany",
-    "berlin",
-    "france",
-    "paris",
-    "netherlands",
-    "amsterdam",
-    "australia",
-    "sydney",
-    "singapore",
-    "malaysia",
-    "vietnam",
-    "hanoi",
-    "hà nội",
-    "ho chi minh",
-    "philippines",
-    "manila",
-    "nigeria",
-    "lagos",
-    "kenya",
-    "egypt",
-    "cairo",
-    "morocco",
-    "casablanca",
-    "côte d'ivoire",
-    "ivory coast",
-    "pakistan",
-    "bangladesh",
-    "dhaka",
-    "sri lanka",
-    "nepal",
-    "japan",
-    "tokyo",
-    "ireland",
-    "dublin",
-    "poland",
-    "spain",
-    "italy",
-    "switzerland",
-    "sweden",
-    "israel",
-    "turkey",
-    "south africa",
-    "new york",
-    "california",
-    "texas",
-    "san francisco",
-]
+    "oman", "muscat", "sohar", "ibra", "uae", "dubai", "abu dhabi", "sharjah", "saudi", "ksa",
+    "riyadh", "jeddah", "qatar", "doha", "kuwait", "bahrain", "usa", "u.s.", "united states",
+    "uk", "united kingdom", "london", "canada", "toronto", "germany", "berlin", "france", "paris",
+    "netherlands", "amsterdam", "australia", "sydney", "singapore", "malaysia", "vietnam",
+    "hanoi", "hà nội", "ho chi minh", "philippines", "manila", "nigeria", "lagos", "kenya",
+    "egypt", "cairo", "morocco", "casablanca", "côte d'ivoire", "ivory coast", "pakistan",
+    "bangladesh", "dhaka", "sri lanka", "nepal", "japan", "tokyo", "ireland", "dublin", "poland",
+    "spain", "italy", "switzerland", "sweden", "israel", "turkey", "south africa", "new york",
+    "california", "texas", "san francisco",
+)  # fmt: skip
+OTHER_PLACE_PATTERNS = [(place, _any_word_re((place,))) for place in OTHER_PLACES]
 NOT_REMOTE_RE = re.compile(r"\b(?:no|not|non)[- ]remote\b|\bremote\s+(?:is\s+)?not\b", re.IGNORECASE)
 
 
+@lru_cache(maxsize=8)
+def _allowed_places_re(allowed: tuple[str, ...]) -> re.Pattern[str]:
+    # Cached per ALLOWED_LOCATIONS value: one compile for all posts, not one per post.
+    return _any_word_re(allowed)
+
+
 def location_problem(text: str, allowed: list[str]) -> str | None:
-    """None = OK. `allowed` = words that make a job OK (remote, wfh, srinagar, j&k...).
-    1. an allowed word is mentioned (and not "no remote")  -> OK
-    2. another known city/state/country is mentioned       -> rejected: onsite elsewhere
-    3. the post doesn't say where                          -> OK here, the AI check decides"""
+    """None if the location is OK, else the reason.
+
+    An allowed word (remote, srinagar...) makes it OK; another known place makes it onsite
+    elsewhere; a post that doesn't say where is left to the AI check.
+    """
     if not allowed:
         return None
     clean = strip_emails_and_urls(text)
-    clean_no_neg = NOT_REMOTE_RE.sub(" ", clean)
-    if any(re.search(_word_pattern(place), clean_no_neg, re.IGNORECASE) for place in allowed):
+    without_negations = NOT_REMOTE_RE.sub(" ", clean)
+    allowed_words = tuple(allowed)
+    if _mentions(allowed_words, without_negations.lower()) and _allowed_places_re(allowed_words).search(
+        without_negations
+    ):
         return None
-    for place in OTHER_PLACES:
-        if re.search(_word_pattern(place), clean, re.IGNORECASE):
+    lowered = clean.lower()
+    for place, pattern in OTHER_PLACE_PATTERNS:
+        if place in lowered and pattern.search(clean):
             return f"onsite outside my locations / not remote: {place}"
     return None
 
 
-# ---------- is it a SOFTWARE DEVELOPER role on MY stack? ----------
+# ---------- is it a software developer role on my stack? ----------
 
-# Words that make a job title a developer title (whole words).
 DEV_TITLE_RE = re.compile(
     r"\b(?:developers?|engineers?|sde(?:[- ]?\d)?|programmers?|full[- ]?stack|front[- ]?end|back[- ]?end|"
     r"mern|react(?:\.?js)?|node(?:\.?js)?|python|django|vue(?:\.?js)?|javascript|software)\b",
     re.IGNORECASE,
 )
-
-# Titles that are NOT developer jobs, even if the post mentions a tech word.
+# Titles that are not developer jobs, even when the post mentions a tech word.
 NON_DEV_TITLE_RE = re.compile(
     r"\b(?:(?:technical |content |copy)?writer|doctor|physician|nurse|gyn(?:a)?ecologist|"
     r"surgeon|dentist|pharmacist|medical|sales|marketing|business development|bde|hr|"
@@ -420,8 +301,7 @@ NON_DEV_TITLE_RE = re.compile(
     r"intern(?:ship)? (?:in|for) (?:hr|sales|marketing)|commercial|stagiaire)\b",
     re.IGNORECASE,
 )
-
-# Stacks that are not mine. In the TITLE they decide; in the post they decide only if they
+# Stacks that are not mine. In a title they decide; in the post body only when they
 # clearly outnumber my stack.
 WRONG_STACK_RE = re.compile(
     r"(?<![\w.])(?:java(?!\s*script)(?:\s*/\s*j2ee)?|j2ee|spring boot|\.net|dotnet|asp\.net|c#|"
@@ -430,8 +310,8 @@ WRONG_STACK_RE = re.compile(
     r"wordpress|shopify|magento|drupal|blockchain|solidity|scala|planetpress)(?![\w])",
     re.IGNORECASE,
 )
-# Concrete technologies of mine: only these can "rescue" a title with a wrong stack
-# ("Java + React Full Stack" -> AI decides; "Java Full Stack" -> rejected).
+# Only concrete technologies can rescue a wrong-stack title: "Java + React Full Stack" goes to
+# the AI, "Java Full Stack" is rejected.
 MY_TECH_RE = re.compile(
     r"\b(?:mern|react(?:\.?js)?|next\.?js|node(?:\.?js)?|express(?:\.?js)?|mongodb|python|django|"
     r"fastapi|vue(?:\.?js)?|javascript|typescript)\b",
@@ -442,13 +322,17 @@ MY_STACK_RE = re.compile(
     r"fastapi|vue(?:\.?js)?|javascript|typescript|full[- ]?stack|front[- ]?end|back[- ]?end)\b",
     re.IGNORECASE,
 )
+WRONG_STACK_MIN_MENTIONS = 3  # a post body counts as "wrong stack" from 3 mentions...
+WRONG_STACK_RATIO = 2  # ...that outnumber my stack's mentions 2 to 1
 
-ROLE_NOUN = (
+ROLE_NOUNS = (
     r"developer|engineer|sde|programmer|writer|nurse|doctor|gyn(?:a)?ecologist|"
     r"physician|surgeon|designer|analyst|executive|specialist|intern|consultant|"
     r"tester|scientist|accountant|teacher|recruiter|mentor|manager|associate|"
     r"trainer|creator|commercial|stagiaire|trainee|apprentice"
 )
+ROLE_NOUN_RE = re.compile(rf"\b(?:{ROLE_NOUNS})\b", re.IGNORECASE)
+ROLE_NOUN_PLURAL_RE = re.compile(rf"\b(?:{ROLE_NOUNS})s?\b", re.IGNORECASE)
 # "Hiring: Technical Writer | ...", "Position: Gynecologist", "looking for a React Developer"
 TITLE_AFTER_MARKER_RE = re.compile(
     r"(?:hiring(?:\s+for)?|looking\s+for|seeking|opening\s+for|vacancy(?:\s+for)?|position|"
@@ -457,15 +341,16 @@ TITLE_AFTER_MARKER_RE = re.compile(
     r"(?P<title>[^\n,.;:!|()\[\]]{2,70}?)\s*(?=[\n,.;:!|()\[\]]|\s[-–]\s|\s(?:at|with|in|to|for|who)\s|$)",
     re.IGNORECASE,
 )
+TITLE_JOINER_RE = re.compile(r"\s+(?:and|&|or)\s+", re.IGNORECASE)
+TITLE_LINES = 8  # a title written as its own line is near the top of the post
+TITLE_LINE_LENGTH = range(3, 71)
 
-
-# With no clear title, the post itself must ask for a developer (tech words alone aren't enough:
-# "Knowledge of Python is a plus" could be any job).
+# Without a clear title, the post must at least ask for a developer: "Knowledge of Python
+# is a plus" could be any job.
 DEV_ROLE_WORD_RE = re.compile(r"\b(?:developers?|engineers?|sde(?:[- ]?\d)?|programmers?)\b", re.IGNORECASE)
 
-
-# Internships and trainee roles are KEPT (the candidate applies with 2+ years of experience).
-# A bare "Intern" / "Trainees" title says nothing about the job, so the rest of the post decides.
+# Internships are kept (the candidate applies with 2+ years of experience). A bare "Intern"
+# title says nothing about the job, so the rest of the post decides.
 INTERNSHIP_RE = re.compile(r"\b(?:intern(?:s|ship|ships)?|trainees?|apprentice(?:s|ship)?)\b", re.IGNORECASE)
 GENERIC_INTERN_TITLE_RE = re.compile(
     r"^(?:(?:we(?:'| a)re\s+)?(?:now\s+)?hiring(?:\s+for)?\s*[:\-–|]?\s*(?:an?\s+)?)?"
@@ -474,56 +359,47 @@ GENERIC_INTERN_TITLE_RE = re.compile(
     re.IGNORECASE,
 )
 
-
-def is_internship(text: str | None) -> bool:
-    """True for "Web Developer Intern", "MERN Trainee", "Internship - React"..."""
-    return bool(text and INTERNSHIP_RE.search(normalize_text(text)))
-
-
-def _strip_emoji(text: str) -> str:
-    return re.sub(r"[^\w\s&/+#.,:;!?()|\[\]'’\-–]", " ", text)
-
-
-def find_titles(text: str) -> list[str]:
-    """Job titles in the post: phrases after "hiring / position / looking for ..." and short
-    lines that contain a role word ("📢 React Developer – Remote")."""
-    clean = _strip_emoji(split_hashtags(strip_emails_and_urls(text)))
-    titles = []
-    for match in TITLE_AFTER_MARKER_RE.finditer(clean):
-        # "React Developer and QA Tester" -> two titles, each judged on its own
-        for title in re.split(
-            r"\s+(?:and|&|or)\s+", " ".join(match.group("title").split()), flags=re.IGNORECASE
-        ):
-            if re.search(rf"\b(?:{ROLE_NOUN})s?\b", title, re.IGNORECASE):
-                titles.append(title)
-    for line in clean.splitlines()[:8]:
-        line = " ".join(line.split())
-        # singular only: "React Developer" is a title, "work with React developers" is not
-        if 3 <= len(line) <= 70 and re.search(rf"\b(?:{ROLE_NOUN})\b", line, re.IGNORECASE):
-            titles.append(line)
-    return list(dict.fromkeys(titles))
-
-
+# "AI Engineer (Full Stack + AI)" is a full-stack job; "AI/ML Engineer" and "Data Scientist" are not.
 FULL_STACK_RE = re.compile(r"\bfull[- ]?stack\b", re.IGNORECASE)
 ML_WORDS_RE = re.compile(
     r"\b(?:ml|machine learning|data scien\w*|deep learning|mlops|nlp|computer vision)\b", re.IGNORECASE
 )
+AI_WORD_RE = re.compile(r"\bai\b", re.IGNORECASE)
+
+
+def is_internship(text: str | None) -> bool:
+    """True for 'Web Developer Intern', 'MERN Trainee', 'Internship - React'."""
+    return bool(text and INTERNSHIP_RE.search(normalize_text(text)))
+
+
+def find_titles(text: str) -> list[str]:
+    """Job titles: phrases after 'hiring / position / looking for' and short role lines."""
+    clean = EMOJI_RE.sub(" ", split_hashtags(strip_emails_and_urls(text)))
+    titles = []
+    for match in TITLE_AFTER_MARKER_RE.finditer(clean):
+        # "React Developer and QA Tester" is two titles, each judged on its own.
+        for title in TITLE_JOINER_RE.split(" ".join(match.group("title").split())):
+            if ROLE_NOUN_PLURAL_RE.search(title):
+                titles.append(title)
+    for line in clean.splitlines()[:TITLE_LINES]:
+        line = " ".join(line.split())
+        # Singular only: "React Developer" is a title, "work with React developers" is not.
+        if len(line) in TITLE_LINE_LENGTH and ROLE_NOUN_RE.search(line):
+            titles.append(line)
+    return list(dict.fromkeys(titles))
 
 
 def non_developer_word(title: str) -> str | None:
-    """The word that makes this title a non-developer job ("Technical Writer" -> "Technical Writer"),
-    or None. "AI Engineer (Full Stack + AI)" / "AI Full Stack Developer" are full-stack jobs
-    (like the Job Agent LLM work), so their "AI" doesn't count; "AI/ML Engineer",
-    "ML Engineer", "Data Scientist" and a plain "AI Engineer" still do."""
+    """The words that make this title a non-developer job, or None."""
     check = title
     if FULL_STACK_RE.search(title) and not ML_WORDS_RE.search(title):
-        check = re.sub(r"\bai\b", " ", title, flags=re.IGNORECASE)
+        check = AI_WORD_RE.sub(" ", title)
     match = NON_DEV_TITLE_RE.search(check)
     return match.group(0).strip() if match else None
 
 
 def title_problem(title: str) -> str | None:
-    """None if this title is a developer role on my stack, else why not."""
+    """None if the title is a developer role on my stack, else the reason."""
     non_dev = non_developer_word(title)
     if non_dev:
         return f"not a developer role: {title} ({non_dev})"
@@ -535,47 +411,54 @@ def title_problem(title: str) -> str | None:
     return None
 
 
+def _is_generic_intern_title(title: str) -> bool:
+    return GENERIC_INTERN_TITLE_RE.match(title.strip().strip(" -–|")) is not None
+
+
 def role_problem(text: str, role: str | None = None) -> str | None:
-    """None if the post (or the AI-extracted `role`) is a developer job on my stack.
-    - a developer title on my stack anywhere -> OK (a post may list several roles)
-    - only non-developer / wrong-stack titles -> rejected with the first title
-    - no clear title: no developer word at all -> rejected;
-      wrong stack clearly outnumbers my stack -> rejected"""
+    """None if the post (or the AI-extracted role) is a developer job on my stack."""
     text = normalize_text(text)
-    role = normalize_text(role) if role else None
-    if role and GENERIC_INTERN_TITLE_RE.match(role.strip()):
-        role = None  # "Intern" alone: let the post decide
-    titles = ([role] if role else []) + [
-        t for t in find_titles(text) if not GENERIC_INTERN_TITLE_RE.match(t.strip(" -–|"))
-    ]
+    role = normalize_text(role) if role and not _is_generic_intern_title(normalize_text(role)) else None
+    titles = ([role] if role else []) + [t for t in find_titles(text) if not _is_generic_intern_title(t)]
     problems = [title_problem(t) for t in titles]
     if role and problems[0]:
-        return problems[0]  # the AI read the title: trust it
-    ok_titles = [t for t, p in zip(titles, problems) if p is None]
+        return problems[0]  # the AI read the real title: trust it
+    ok_titles = [t for t, problem in zip(titles, problems, strict=True) if problem is None]
     if any(MY_TECH_RE.search(t) for t in ok_titles):
-        return None  # e.g. "React Developer": clearly mine
+        return None
     if not ok_titles and problems:
-        return problems[0]
+        return problems[0]  # every title found is a wrong one
     clean = strip_emails_and_urls(text)
-    # "Hiring interns! Skills: React, Node" has no "developer" word but is clearly a dev internship
+    # "Hiring interns! Skills: React, Node" has no "developer" word but is a dev internship.
     dev_internship = INTERNSHIP_RE.search(clean) and MY_TECH_RE.search(clean)
     if not ok_titles and not DEV_ROLE_WORD_RE.search(clean) and not dev_internship:
         return "not a developer role (no developer title in the post)"
-    # A generic title ("Developers", "Software Engineer") or none: is the stack mostly not mine?
     wrong = WRONG_STACK_RE.findall(clean)
     mine = MY_STACK_RE.findall(clean)
-    if len(wrong) >= 3 and len(wrong) > 2 * len(mine):
+    if len(wrong) >= WRONG_STACK_MIN_MENTIONS and len(wrong) > WRONG_STACK_RATIO * len(mine):
         return f"wrong stack: mostly {wrong[0]}"
     return None
 
 
+# ---------- duplicates ----------
+
+HASH_PREFIX_CHARS = 300  # reposts often add a different ending; the start stays the same
+
+
 def text_hash(text: str) -> str:
-    """sha256 of the normalized first 300 characters, used to spot duplicate posts."""
-    normalized = " ".join(text.lower().split())[:300]
+    """sha256 of the normalized start of a post, used to spot duplicate posts."""
+    normalized = " ".join(text.lower().split())[:HASH_PREFIX_CHARS]
     return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
 # ---------- everything together ----------
+
+
+class FilterSettings(Protocol):
+    MAX_YEARS_EXPERIENCE: int
+
+    @property
+    def allowed_locations(self) -> list[str]: ...
 
 
 @dataclass
@@ -587,12 +470,12 @@ class FilterResult:
     min_years: int | None = None
 
 
-def evaluate_post(text: str, settings, extra_text: str = "") -> FilterResult:
-    """Run every check in a fixed order. The first failing check gives the reason.
+def evaluate_post(text: str, settings: FilterSettings, extra_text: str = "") -> FilterResult:
+    """Run every check in a fixed order; the first failing check is the reason.
 
-    `settings` needs MAX_YEARS_EXPERIENCE and allowed_locations.
-    `extra_text` is the author name + headline (only used for the TEN check)."""
-    text, extra_text = normalize_text(text), normalize_text(extra_text)  # bold Unicode -> plain
+    extra_text is the author name and headline, used only for the TEN check.
+    """
+    text, extra_text = normalize_text(text), normalize_text(extra_text)
     emails = extract_emails(text)
     email = emails[0] if emails else None
     techs = detect_technologies(text)
@@ -607,19 +490,16 @@ def evaluate_post(text: str, settings, extra_text: str = "") -> FilterResult:
         return reject("job seeker post")
     if is_ten_post(f"{extra_text} {text}"):
         return reject("TEN post")
-    word = find_reject_word(text)
-    if word:
+    if word := find_reject_word(text):
         return reject(f"reject word: {word}")
     if years is not None and years > settings.MAX_YEARS_EXPERIENCE:
         return reject(f"needs {years}+ years (max {settings.MAX_YEARS_EXPERIENCE})")
     if not has_hiring_signal(text):
         return reject("no hiring signal")
-    role = role_problem(text)
-    if role:
-        return reject(role)
+    if problem := role_problem(text):
+        return reject(problem)
     if not techs:
         return reject("no matching technology")
-    place = location_problem(text, settings.allowed_locations)
-    if place:
+    if place := location_problem(text, settings.allowed_locations):
         return reject(place)
     return FilterResult(True, None, email, techs, years)
