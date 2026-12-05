@@ -104,7 +104,10 @@ class Settings(BaseSettings):
     # AUTO_SEND=false: runs still scrape, draft and check replies, but never send by themselves.
     AUTO_SEND: bool = False
     RUN_SCHEDULER: bool = True  # tests turn this off
-    SCHEDULE_HOURS: float = Field(default=2, ge=0.25, le=24)
+    SCHEDULE_HOURS: float = Field(default=2, ge=0.25, le=24)  # draft, check replies, send
+    # LinkedIn throttles frequent scraping: it has its own, slower schedule plus a random delay.
+    SCRAPE_EVERY_HOURS: float = Field(default=4, ge=0.5, le=48)
+    SCRAPE_DELAY_MAX_MINUTES: int = Field(default=30, ge=0, le=180)
     MAX_DRAFTS_PER_RUN: int = Field(default=20, ge=0, le=200)  # caps AI cost per run
     MIN_REVIEW_SCORE: int = Field(default=8, ge=1, le=10)  # reviewer score needed to auto-send
     MAX_BOUNCE_RATE: float = Field(default=0.05, ge=0, le=1)  # above this (24 h): stop sending

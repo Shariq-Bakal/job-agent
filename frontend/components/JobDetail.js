@@ -160,7 +160,14 @@ export default function JobDetail({ id }) {
           {post ? (
             <>
               <div className="mb-2 text-sm text-gray-600">
-                {post.author} {post.headline ? `· ${post.headline}` : ""}
+                {post.author_url?.startsWith("https://www.linkedin.com/") ? (
+                  <a href={post.author_url} target="_blank" rel="noreferrer" className="text-blue-600">
+                    {post.author || "Author"} ↗
+                  </a>
+                ) : (
+                  post.author
+                )}{" "}
+                {post.headline ? `· ${post.headline}` : ""}
               </div>
               <pre className="whitespace-pre-wrap font-sans text-sm">{post.text}</pre>
               {post.post_url?.startsWith("https://www.linkedin.com/") && (

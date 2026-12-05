@@ -4,6 +4,12 @@ Reuses the ideas that worked in the old extractor: the search URL (past 24 h,
 newest first), the "see more" expander scoped to posts, the JavaScript that
 reads posts, and scrolling the real results container.
 
+Less wasted work, same human-like pauses (one search at a time):
+  - a search stops once it reaches posts the last successful run already covered;
+  - it waits for the first post instead of a fixed pause after loading.
+Never stuck: every call into the page has a timeout, a search gets at most 4 minutes, and a
+run stops (with a warning) after 3 searches timed out, because LinkedIn is then throttling.
+
 One-time login:   python -m app.scraper --login
 Check the login:  python -m app.scraper --check-login
 """
@@ -11,25 +17,27 @@ Check the login:  python -m app.scraper --check-login
 import argparse
 import logging
 import random
+import re
 import shutil
 import sys
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlparse
 
 from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, select
 
-from app import db
+from app import db, notify
 from app.config import settings
 from app.filters import FilterResult, evaluate_post, text_hash
-from app.models import Job, JobStatus, RawPost
+from app.models import AppState, Job, JobStatus, RawPost
 from app.old_sent import OLD_SCRIPT_REASON, old_script_emails
 
 if TYPE_CHECKING:
@@ -38,13 +46,30 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 Sleep = Callable[[float], None]
+CoverageCheck = Callable[[list[dict]], list[bool]]
 PAGE_TIMEOUT_MS = 30_000  # same 30 s default as the old code
-PAGE_SETTLE_SECONDS = 3  # LinkedIn may redirect or render more after "domcontentloaded"
+PAGE_SETTLE_SECONDS = 3  # check_login: LinkedIn may redirect a logged-out visitor after loading
 SCROLL_PIXELS = 1200
 SCROLL_PAUSE_SECONDS = (2, 5)  # gentle: a random pause between scrolls
 SEARCH_PAUSE_SECONDS = (20, 60)  # gentle: a random pause between searches
 IDLE_SECONDS = 30  # stop a search when nothing new appeared for this long
 MAX_ERROR_CHARS = 500
+
+# Stop a search early once this many posts in a row were already covered by an earlier run.
+STOP_AFTER_COVERED = 3
+# LinkedIn rounds ages down ("9m" = 9-10 minutes), so a post counts as older than the last
+# run only if it is older by at least this much.
+COVERED_MARGIN = timedelta(minutes=10)
+# AppState key + search term -> when the last successful run of that search started (ISO, UTC).
+LAST_OK_KEY = "scrape_last_ok:"
+# page.evaluate has no timeout, so every call into the page goes through _run_js, which has one.
+JS_TIMEOUT_MS = 30_000
+MAX_SEARCH_SECONDS = 4 * 60  # a frozen page can't hold a search longer than this
+MAX_TIMEOUTS_PER_RUN = 3  # then LinkedIn is throttling us: stop this run and warn
+POSTS_SELECTOR = '[data-testid="expandable-text-box"], .feed-shared-update-v2__description'
+# The age LinkedIn shows next to the author: "9m", "3h", "1d", "2w", "1mo", "1yr".
+AGE_RE = re.compile(r"^(\d+)\s?(mo|yr|m|h|d|w)\b")
+AGE_UNIT_SECONDS = {"m": 60, "h": 3600, "d": 86_400, "w": 604_800, "mo": 2_592_000, "yr": 31_536_000}
 
 LINKEDIN_FEED = "https://www.linkedin.com/feed/"
 LINKEDIN_LOGIN = "https://www.linkedin.com/login"
@@ -67,7 +92,8 @@ EXPAND_JS = """
 }
 """
 
-# Read every visible post: text, author, headline and a link to the post.
+# Read every visible post: text, author (name + profile link), headline, a link to the post,
+# and its age ("3h"). Current layout: each post is a [role="listitem"]; older: article/[data-urn].
 EXTRACT_JS = """
 () => {
   const posts = [];
@@ -75,12 +101,15 @@ EXTRACT_JS = """
     .forEach(box => {
       const text = (box.innerText || '').trim();
       if (text.length < 50) return;
-      const card = box.closest('article, [data-urn], .feed-shared-update-v2');
-      let author = '', headline = '', url = '';
+      const card = box.closest('[role="listitem"], article, [data-urn], .feed-shared-update-v2');
+      let author = '', authorUrl = '', headline = '', url = '';
       if (card) {
         for (const a of card.querySelectorAll('a[href*="/in/"], a[href*="/company/"]')) {
+          if (box.contains(a)) break;  // a link inside the post text is not the author
           const span = a.querySelector('span[aria-hidden="true"]');
-          if (span && span.innerText.trim()) { author = span.innerText.trim(); break; }
+          // "Asha Rao\\n• 3rd+" -> "Asha Rao"
+          const name = ((span && span.innerText) || a.innerText || '').split('\\n')[0].split(' • ')[0].trim();
+          if (name) { author = name; authorUrl = a.href.split('?')[0]; break; }
         }
         const desc = card.querySelector(
           '.update-components-actor__description, .feed-shared-actor__description');
@@ -88,8 +117,19 @@ EXTRACT_JS = """
         const urn = card.getAttribute('data-urn') ||
                     (card.closest('[data-urn]') || {getAttribute: () => ''}).getAttribute('data-urn');
         if (urn && urn.includes('activity')) url = 'https://www.linkedin.com/feed/update/' + urn + '/';
+        const link = card.querySelector('a[href*="/feed/update/urn:li:activity"], a[href*="/posts/"]');
+        if (!url && link && !box.contains(link)) url = link.href.split('?')[0];
       }
-      posts.push({ author, headline, text, post_url: url });
+      let age = '';
+      const item = card;
+      if (item) {
+        for (const el of item.querySelectorAll('p, span')) {
+          if (box.contains(el)) break;  // the age is in the header, above the text
+          const t = (el.textContent || '').trim();
+          if (t.length < 25 && /^\\d+\\s?(mo|yr|m|h|d|w)\\b/.test(t)) { age = t; break; }
+        }
+      }
+      posts.push({ author, author_url: authorUrl, headline, text, post_url: url, age });
     });
   return posts;
 }
@@ -113,6 +153,10 @@ SCROLL_JS = """
 
 class LoggedOutError(Exception):
     """LinkedIn sent us to a login / checkpoint page."""
+
+
+class BrowserClosedError(Exception):
+    """The browser window was closed while scraping."""
 
 
 class ScraperSetupError(Exception):
@@ -170,6 +214,20 @@ def build_search_url(term: str) -> str:
     )
 
 
+def parse_age(text: str | None) -> timedelta | None:
+    """'9m •' -> 9 minutes, '3h' -> 3 hours, '1mo' -> 30 days. None if it isn't an age."""
+    match = AGE_RE.match((text or "").strip())
+    if not match:
+        return None
+    return timedelta(seconds=int(match.group(1)) * AGE_UNIT_SECONDS[match.group(2)])
+
+
+def posted_before(age_text: str | None, cutoff: datetime, now: datetime) -> bool:
+    """True if the post's age proves it was posted before cutoff (with COVERED_MARGIN to spare)."""
+    age = parse_age(age_text)
+    return age is not None and now - age < cutoff - COVERED_MARGIN
+
+
 def is_logged_out(url: str) -> bool:
     """True if LinkedIn sent us to a login, captcha or guest page."""
     if any(marker in url for marker in LOGGED_OUT_MARKERS):
@@ -199,9 +257,10 @@ def save_posts(session: Session, posts: list[dict]) -> dict[str, int]:
     raws = [
         RawPost(
             author=p.get("author") or None,
+            author_url=_linkedin_url(p.get("author_url")),
             headline=p.get("headline") or None,
             text=text,
-            post_url=p.get("post_url") or None,
+            post_url=_linkedin_url(p.get("post_url")),
             text_hash=h,
         )
         for p, text, h in new_posts
@@ -225,6 +284,11 @@ def save_posts(session: Session, posts: list[dict]) -> dict[str, int]:
         counts[_save_job(session, raw, result, jobs_by_email)] += 1
     session.commit()
     return counts
+
+
+def _linkedin_url(url: str | None) -> str | None:
+    """Keep only real LinkedIn links (they are shown as clickable links in the UI)."""
+    return url if url and url.startswith("https://www.linkedin.com/") else None
 
 
 def reject_old_script(result: FilterResult) -> FilterResult:
@@ -350,6 +414,30 @@ def _now() -> float:
     return time.monotonic()  # a function, so tests can replace it
 
 
+@dataclass
+class SearchResult:
+    posts: list[dict]
+    # Why scrolling ended: "covered" (reached posts an earlier run already read), "idle"
+    # (nothing new for IDLE_SECONDS) or "time" (MAX_MINUTES_PER_SEARCH).
+    stopped: str
+
+
+def _logged_out_check(page: "Page") -> None:
+    if is_logged_out(page.url):
+        raise LoggedOutError(f"LinkedIn logged us out (at {page.url}). Run: python -m app.scraper --login")
+
+
+def _run_js(page: "Page", js: str, arg: object = None, timeout_ms: float = JS_TIMEOUT_MS) -> Any:
+    """Run a function in the page, like page.evaluate, but give up after timeout_ms.
+
+    page.evaluate waits forever if the page freezes. wait_for_function has a timeout, and it
+    returns as soon as the function gives something truthy, so the result is wrapped in an
+    object (0 or "" would make it wait). The function runs once.
+    """
+    wrapped = f"(arg) => ({{ value: ({js.strip()})(arg) }})"
+    return page.wait_for_function(wrapped, arg=arg, timeout=timeout_ms).json_value()["value"]
+
+
 def scrape_search(
     page: "Page",
     term: str,
@@ -357,32 +445,127 @@ def scrape_search(
     idle_seconds: float = IDLE_SECONDS,
     sleep: Sleep = time.sleep,
     clock: Callable[[], float] | None = None,
-) -> list[dict]:
-    """Scroll one search and collect posts until time is up or nothing new for idle_seconds."""
+    is_covered: CoverageCheck | None = None,
+) -> SearchResult:
+    """Scroll one search and collect posts until time is up, nothing new for idle_seconds, or
+    STOP_AFTER_COVERED posts in a row were already covered by an earlier run (is_covered).
+
+    PlaywrightTimeoutError if no post appears within PAGE_TIMEOUT_MS, a call into the page hangs,
+    or the whole search would take longer than MAX_SEARCH_SECONDS (a frozen page).
+    """
     clock = clock or _now
+    deadline = clock() + MAX_SEARCH_SECONDS
+
+    def js(code: str, arg: object = None) -> Any:
+        left_ms = (deadline - clock()) * 1000
+        if left_ms <= 0:
+            raise PlaywrightTimeoutError(f"search took longer than {MAX_SEARCH_SECONDS // 60} minutes")
+        return _run_js(page, code, arg, timeout_ms=min(JS_TIMEOUT_MS, left_ms))
+
     page.goto(build_search_url(term), wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
-    sleep(PAGE_SETTLE_SECONDS)
+    try:
+        page.wait_for_selector(POSTS_SELECTOR, timeout=PAGE_TIMEOUT_MS)  # no fixed pause
+    except PlaywrightTimeoutError:
+        _logged_out_check(page)  # a login page has no posts: report that, not a timeout
+        raise
     found: dict[str, dict] = {}
+    covered_in_a_row = 0
     start = last_new = clock()
-    while clock() - start < max_seconds and clock() - last_new < idle_seconds:
-        if is_logged_out(page.url):
-            raise LoggedOutError(
-                f"LinkedIn logged us out (at {page.url}). Run: python -m app.scraper --login"
-            )
-        page.evaluate(EXPAND_JS)
-        for post in page.evaluate(EXTRACT_JS) or []:
+    while True:
+        if clock() - start >= max_seconds:
+            return SearchResult(list(found.values()), "time")
+        if clock() - last_new >= idle_seconds:
+            return SearchResult(list(found.values()), "idle")
+        _logged_out_check(page)
+        js(EXPAND_JS)
+        fresh = []
+        for post in js(EXTRACT_JS) or []:
             key = text_hash(post.get("text", ""))
             if key not in found:
                 found[key] = post
+                fresh.append(post)
                 last_new = clock()
-        page.evaluate(SCROLL_JS, SCROLL_PIXELS)
+        if is_covered and fresh:
+            for covered in is_covered(fresh):  # page order: newest first
+                covered_in_a_row = covered_in_a_row + 1 if covered else 0
+            if covered_in_a_row >= STOP_AFTER_COVERED:
+                return SearchResult(list(found.values()), "covered")
+        js(SCROLL_JS, SCROLL_PIXELS)
         sleep(random.uniform(*SCROLL_PAUSE_SECONDS))
-    return list(found.values())
+
+
+def coverage_check(term: str) -> CoverageCheck | None:
+    """How to tell that a post was already covered by the last successful run of this search.
+
+    Results are newest first, so once posts are older than that run, the rest of the list was
+    read then (or lay deeper than a run of the same length reaches, as before this check).
+    A post counts as covered if it was saved before that run started, or its age says it was
+    posted before then. None (never stop early) if this search never ran successfully.
+    """
+    with db.new_session() as session:
+        state = session.get(AppState, LAST_OK_KEY + term)
+    if state is None or not state.value:
+        return None
+    cutoff = datetime.fromisoformat(state.value)
+
+    def is_covered(posts: list[dict]) -> list[bool]:
+        hashes = [text_hash(p.get("text", "")) for p in posts]
+        with db.new_session() as session:
+            saved_before = set(
+                session.exec(
+                    select(RawPost.text_hash).where(
+                        RawPost.text_hash.in_(hashes),
+                        RawPost.scraped_at < cutoff,
+                    )
+                ).all()
+            )
+        now = datetime.now(UTC)
+        return [
+            h in saved_before or posted_before(p.get("age"), cutoff, now)
+            for p, h in zip(posts, hashes, strict=True)
+        ]
+
+    return is_covered
+
+
+def _new_page(context: "BrowserContext") -> "Page":
+    try:
+        return context.new_page()
+    except PlaywrightError as exc:
+        raise BrowserClosedError(
+            "The browser window was closed, so the other searches were skipped."
+        ) from exc
+
+
+def _usable_page(context: "BrowserContext", page: "Page") -> "Page":
+    """The same page, or a new one if the tab was closed. BrowserClosedError if the browser is gone."""
+    return _new_page(context) if page.is_closed() else page
+
+
+def _fresh_page(context: "BrowserContext", page: "Page") -> "Page":
+    """After a timeout the tab may be frozen: open a new one and close the old one."""
+    new = _new_page(context)
+    try:
+        page.close()
+    except PlaywrightError as exc:  # already closed or crashed
+        log.debug("Closing the old tab failed: %s", type(exc).__name__)
+    return new
+
+
+def _throttled(timeouts: int) -> str:
+    """Stop message + notification when LinkedIn keeps timing out."""
+    text = (
+        f"{timeouts} searches timed out in this run, so LinkedIn is probably throttling. "
+        "Scraping stopped for this run; the next scheduled run tries again."
+    )
+    notify.notify("LinkedIn scraping stopped", text)
+    return text
 
 
 def run_scrape(searches: list[str], max_minutes: float | None = None, sleep: Sleep = time.sleep) -> None:
     """Background task: run every search, save posts after each one."""
     max_seconds = (max_minutes or settings.MAX_MINUTES_PER_SEARCH) * 60
+    timeouts = 0
     try:
         with _start_playwright() as pw:
             context = open_browser(pw)
@@ -394,9 +577,25 @@ def run_scrape(searches: list[str], max_minutes: float | None = None, sleep: Sle
                         _run_one_search(page, term, max_seconds, sleep)
                     except LoggedOutError:
                         raise  # no point trying the other searches
-                    except (PlaywrightError, SQLAlchemyError) as exc:  # e.g. a page timed out: next search
-                        log.warning("Search %r failed: %s", term, type(exc).__name__)
+                    except PlaywrightTimeoutError as exc:  # slow, throttled or frozen page
+                        timeouts += 1
+                        log.warning(
+                            "Search %r timed out (%d of %d allowed): %s",
+                            term,
+                            timeouts,
+                            MAX_TIMEOUTS_PER_RUN,
+                            _friendly_error(exc),
+                        )
+                        status.error = f"search '{term}' timed out: {_friendly_error(exc)}"
+                        if timeouts >= MAX_TIMEOUTS_PER_RUN:
+                            status.error = _throttled(timeouts)
+                            log.warning("Scrape stopped: %s", status.error)
+                            break
+                        page = _fresh_page(context, page)
+                    except (PlaywrightError, SQLAlchemyError) as exc:  # e.g. the tab crashed: next search
+                        log.warning("Search %r failed: %s", term, _friendly_error(exc))
                         status.error = f"search '{term}' failed: {_friendly_error(exc)}"
+                        page = _usable_page(context, page)
                     if i < len(searches) - 1:
                         sleep(random.uniform(*SEARCH_PAUSE_SECONDS))
             finally:
@@ -404,6 +603,9 @@ def run_scrape(searches: list[str], max_minutes: float | None = None, sleep: Sle
     except LoggedOutError as exc:
         log.warning("Scrape stopped: %s", exc)
         status.blocked = True
+        status.error = str(exc)
+    except BrowserClosedError as exc:
+        log.warning("Scrape stopped: %s", exc)
         status.error = str(exc)
     except Exception as exc:  # background task: anything unexpected is logged and shown in /scrape/status
         log.exception("Scrape failed")
@@ -423,13 +625,17 @@ def _check_login(page: "Page") -> None:
 def _run_one_search(page: "Page", term: str, max_seconds: float, sleep: Sleep) -> None:
     """Scrape one search term, save its posts and add the counts to the status."""
     status.current_search = term
-    posts = scrape_search(page, term, max_seconds, sleep=sleep)
+    started = datetime.now(UTC)
+    result = scrape_search(page, term, max_seconds, sleep=sleep, is_covered=coverage_check(term))
     with db.new_session() as session:
-        counts = save_posts(session, posts)
+        counts = save_posts(session, result.posts)
+        # This search read the list from the top: the next run may stop where this one started.
+        session.merge(AppState(key=LAST_OK_KEY + term, value=started.isoformat()))
+        session.commit()
     for key, value in counts.items():
         setattr(status, key, getattr(status, key) + value)
     status.searches_done += 1
-    log.info("Search %r: %s", term, counts)
+    log.info("Search %r: %s, stopped: %s", term, counts, result.stopped)
 
 
 def _friendly_error(exc: Exception) -> str:

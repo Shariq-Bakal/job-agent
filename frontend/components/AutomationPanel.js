@@ -52,10 +52,14 @@ export default function AutomationPanel({ auto, busy, onToggle, onRunNow, onResu
         busy={busy === "resume-send"}
       />
 
-      <div className="grid gap-1 text-sm md:grid-cols-3">
+      <div className="grid gap-1 text-sm md:grid-cols-4">
         <div>
           <span className="text-gray-500">Next run:</span>{" "}
           {auto.enabled ? formatTime(auto.next_run_at) : "off"}
+        </div>
+        <div title={`LinkedIn is scraped every ${auto.scrape_interval_hours} h, plus a random delay`}>
+          <span className="text-gray-500">Next scrape:</span>{" "}
+          {auto.enabled ? formatTime(auto.next_scrape_at) : "off"}
         </div>
         <div>
           <span className="text-gray-500">Last run:</span> {last ? formatTime(last.started_at) : "never"}

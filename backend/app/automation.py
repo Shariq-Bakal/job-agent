@@ -36,7 +36,7 @@ from app.models import AppState, AutomationRun, EmailDraft, Job, JobStatus, RawP
 
 log = logging.getLogger(__name__)
 
-CYCLE_JOB, SUMMARY_JOB = "cycle", "daily_summary"
+CYCLE_JOB, SCRAPE_JOB, SUMMARY_JOB = "cycle", "scrape", "daily_summary"
 ENABLED, SCRAPE_PAUSED, SEND_PAUSED = "scheduler_enabled", "scrape_paused", "send_paused"
 MISFIRE_GRACE_SECONDS = 600  # a cycle missed while the laptop slept still runs if <10 min late
 MAX_STEP_ERROR_CHARS = 300
@@ -46,6 +46,7 @@ RECENT_RUNS_SHOWN = 5
 NOT_A_RECRUITER_ANSWER = ["auto_reply", "bounce"]
 
 _cycle_lock = threading.Lock()
+_scrape_run_lock = threading.Lock()  # a long scrape must not make the 2-hourly cycle skip
 scheduler: BackgroundScheduler | None = None
 
 
@@ -60,6 +61,7 @@ class Deps:
 
 
 StepResult = dict[str, Any]
+Step = Callable[["Deps"], StepResult]
 
 
 # ---------- small saved settings (on/off, paused reasons) ----------
@@ -282,12 +284,19 @@ def check_bounce_rate(session: Session) -> bool:
 
 
 STEPS = [("scrape", step_scrape), ("draft", step_draft), ("replies", step_replies), ("send", step_send)]
+SCRAPE_STEPS = STEPS[:1]  # every SCRAPE_EVERY_HOURS + a random delay
+CYCLE_STEPS = STEPS[1:]  # every SCHEDULE_HOURS; "Run now" runs all of STEPS
 
 
-def run_cycle(trigger: str = "schedule", deps: Deps | None = None) -> int | None:
-    """Run every step once. Returns the AutomationRun id, or None if a cycle is already running."""
-    if not _cycle_lock.acquire(blocking=False):
-        log.info("Cycle skipped (%s): another cycle is still running", trigger)
+def run_cycle(
+    trigger: str = "schedule", deps: Deps | None = None, steps: list[tuple[str, Step]] | None = None
+) -> int | None:
+    """Run the steps once (all by default). Returns the AutomationRun id, or None if a run of
+    the same kind (scrape-only, or a cycle) is already going."""
+    steps = steps or STEPS
+    lock = _scrape_run_lock if steps == SCRAPE_STEPS else _cycle_lock
+    if not lock.acquire(blocking=False):
+        log.info("Cycle skipped (%s): another one is still running", trigger)
         return None
     deps = deps or Deps()
     try:
@@ -303,16 +312,16 @@ def run_cycle(trigger: str = "schedule", deps: Deps | None = None) -> int | None
             settings.DRY_RUN,
             settings.AUTO_SEND,
         )
-        results = {name: _run_step(run_id, name, step, deps) for name, step in STEPS}
+        results = {name: _run_step(run_id, name, step, deps) for name, step in steps}
         errors = [f"{name}: {result['error']}" for name, result in results.items() if "error" in result]
         _finish_run(run_id, results, errors)
         log.info("Cycle %s finished ok=%s", run_id, not errors)
         return run_id
     finally:
-        _cycle_lock.release()
+        lock.release()
 
 
-def _run_step(run_id: int, name: str, step: Callable[[Deps], StepResult], deps: Deps) -> StepResult:
+def _run_step(run_id: int, name: str, step: Step, deps: Deps) -> StepResult:
     """Run one step and time it; an exception becomes {"error": ...} so later steps still run."""
     started = time.monotonic()
     try:
@@ -373,9 +382,16 @@ def daily_summary() -> dict[str, int]:
 
 def _scheduled_cycle() -> None:
     try:
-        run_cycle("schedule")
+        run_cycle("schedule", steps=CYCLE_STEPS)
     except Exception:  # the scheduler thread must survive: logged, and the next run tries again
         log.exception("Scheduled cycle crashed")
+
+
+def _scheduled_scrape() -> None:
+    try:
+        run_cycle("schedule-scrape", steps=SCRAPE_STEPS)
+    except Exception:  # the scheduler thread must survive
+        log.exception("Scheduled scrape crashed")
 
 
 def start_scheduler() -> None:
@@ -385,6 +401,10 @@ def start_scheduler() -> None:
         job_defaults={"coalesce": True, "max_instances": 1, "misfire_grace_time": MISFIRE_GRACE_SECONDS}
     )
     scheduler.add_job(_scheduled_cycle, IntervalTrigger(hours=settings.SCHEDULE_HOURS), id=CYCLE_JOB)
+    scrape_every = IntervalTrigger(
+        hours=settings.SCRAPE_EVERY_HOURS, jitter=settings.SCRAPE_DELAY_MAX_MINUTES * 60
+    )  # jitter = a random 0..N s added to each run time
+    scheduler.add_job(_scheduled_scrape, scrape_every, id=SCRAPE_JOB)
     scheduler.add_job(daily_summary, CronTrigger(hour=settings.DAILY_SUMMARY_HOUR, minute=0), id=SUMMARY_JOB)
     scheduler.start()
     with db.new_session() as session:
@@ -398,10 +418,10 @@ def stop_scheduler() -> None:
 
 
 def _apply_switch(on: bool) -> None:
-    """Pause or resume both scheduled jobs."""
+    """Pause or resume the scheduled jobs."""
     if scheduler is None:
         return
-    for job_id in (CYCLE_JOB, SUMMARY_JOB):
+    for job_id in (CYCLE_JOB, SCRAPE_JOB, SUMMARY_JOB):
         (scheduler.resume_job if on else scheduler.pause_job)(job_id)
 
 
@@ -440,11 +460,13 @@ def get_status(session: Session) -> dict[str, Any]:
     states = get_states(session, [ENABLED, SCRAPE_PAUSED, SEND_PAUSED])
     return {
         "enabled": states[ENABLED] == "true",
-        "running": _cycle_lock.locked(),
+        "running": _cycle_lock.locked() or _scrape_run_lock.locked(),
         "scheduler_started": bool(scheduler and scheduler.running),
         "next_run_at": _next_run(CYCLE_JOB),
+        "next_scrape_at": _next_run(SCRAPE_JOB),
         "next_summary_at": _next_run(SUMMARY_JOB),
         "interval_hours": settings.SCHEDULE_HOURS,
+        "scrape_interval_hours": settings.SCRAPE_EVERY_HOURS,
         "auto_send": settings.AUTO_SEND,
         "dry_run": settings.DRY_RUN,
         "scrape_paused": states[SCRAPE_PAUSED],

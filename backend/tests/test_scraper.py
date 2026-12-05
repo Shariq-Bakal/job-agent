@@ -1,12 +1,16 @@
 """Scraper tests. No real browser: Playwright's page is a fake object."""
 
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
 
 import pytest
+from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from sqlmodel import select
 
-from app import scraper
-from app.models import Job, JobStatus, RawPost
+from app import db, scraper
+from app.filters import text_hash
+from app.models import AppState, Job, JobStatus, RawPost
 
 GOOD = {
     "author": "Asha",
@@ -110,28 +114,36 @@ class FakeClock:
 
 
 def fake_page(batches, url="https://www.linkedin.com/search/results/content/"):
-    """A fake Playwright page: each EXTRACT_JS call returns the next batch."""
+    """A fake Playwright page: each EXTRACT_JS call returns the next batch.
+
+    The scraper runs its JavaScript through page.wait_for_function (it has a timeout)."""
     page = MagicMock()
     page.url = url
+    page.is_closed.return_value = False
     batches = iter(batches)
 
-    def evaluate(js, *args):
-        if js == scraper.EXTRACT_JS:
-            return next(batches, [])
-        return 0
+    def wait_for_function(expression, arg=None, timeout=None):
+        handle = MagicMock()
+        value = next(batches, []) if scraper.EXTRACT_JS.strip() in expression else 0
+        handle.json_value.return_value = {"value": value}
+        return handle
 
-    page.evaluate.side_effect = evaluate
+    page.wait_for_function.side_effect = wait_for_function
     return page
+
+
+def extract_calls(page):
+    return sum(scraper.EXTRACT_JS.strip() in c.args[0] for c in page.wait_for_function.call_args_list)
 
 
 def test_scrape_search_collects_unique_posts_and_stops_when_idle():
     clock = FakeClock()
     page = fake_page([[GOOD], [GOOD, SEEKER], [SEEKER]])
-    posts = scraper.scrape_search(
+    result = scraper.scrape_search(
         page, "react hiring", max_seconds=600, idle_seconds=30, sleep=clock.sleep, clock=clock
     )
-    assert [p["author"] for p in posts] == ["Asha", "Bob"]
-    assert clock.t < 600  # stopped because nothing new for 30 s, not by the max time
+    assert [p["author"] for p in result.posts] == ["Asha", "Bob"]
+    assert result.stopped == "idle" and clock.t < 600  # nothing new for 30 s, not the max time
     page.goto.assert_called_once()
 
 
@@ -303,3 +315,295 @@ def test_check_login_reports_and_scrapes_nothing(monkeypatch, caplog, url, expec
     page.goto.assert_called_once_with(scraper.LINKEDIN_FEED, wait_until="domcontentloaded", timeout=30000)
     page.evaluate.assert_not_called()  # no scrolling / extracting
     context.close.assert_called_once()
+
+
+# ---------- faster scraping: stop early, wait for posts, block heavy files, closed browser ----------
+
+
+def post(text, age=""):
+    return {"author": "", "headline": "", "post_url": "", "text": text, "age": age}
+
+
+@pytest.mark.parametrize(
+    ("text", "minutes"),
+    [("9m •", 9), ("3h", 180), ("1d •", 1440), ("2w", 20160), ("1mo", 43200), ("Follow", None), ("", None)],
+)
+def test_parse_age(text, minutes):
+    age = scraper.parse_age(text)
+    assert (age.total_seconds() / 60 if age else None) == minutes
+
+
+def test_posted_before_needs_the_margin():
+    now = datetime(2026, 12, 5, 12, 0, tzinfo=UTC)
+    cutoff = now - timedelta(hours=2)  # the last run started 2 h ago
+    assert scraper.posted_before("3h", cutoff, now)  # posted 3 h+ ago: before that run
+    assert not scraper.posted_before("2h", cutoff, now)  # "2h" may be 2 h 59 min: not sure
+    assert not scraper.posted_before("1h", cutoff, now)  # newer than the last run
+    assert not scraper.posted_before("", cutoff, now)  # no age: never assume covered
+
+
+def test_scrape_search_stops_after_three_covered_posts_in_a_row():
+    clock = FakeClock()
+    new = [post(f"brand new hiring post number {i} " * 3) for i in range(2)]
+    old = [post(f"old post we already read, number {i} " * 3) for i in range(5)]
+    page = fake_page([new + old[:2], old[2:], [post("never reached " * 10)]])
+    seen = set(text["text"] for text in old)
+    result = scraper.scrape_search(
+        page, "x", 600, sleep=clock.sleep, clock=clock, is_covered=lambda ps: [p["text"] in seen for p in ps]
+    )
+    assert result.stopped == "covered"
+    assert len(result.posts) == 7  # stopped before the third scroll's batch
+    assert extract_calls(page) == 2
+
+
+def test_a_new_post_between_old_ones_resets_the_count():
+    clock = FakeClock()
+    a, b, c, d = (post(f"post {n} " * 10) for n in "abcd")
+    page = fake_page([[a, b, c, d]])  # a, b old; c new; d old: never 3 old in a row
+    covered = {a["text"], b["text"], d["text"]}
+    result = scraper.scrape_search(
+        page,
+        "x",
+        600,
+        sleep=clock.sleep,
+        clock=clock,
+        is_covered=lambda ps: [p["text"] in covered for p in ps],
+    )
+    assert result.stopped == "idle"
+
+
+def test_coverage_check_uses_the_last_successful_run(session, engine, monkeypatch):
+    monkeypatch.setattr(db, "engine", engine)
+    assert scraper.coverage_check("react hiring") is None  # never ran: never stop early
+
+    last_run = datetime.now(UTC) - timedelta(hours=2)
+    session.add(AppState(key=scraper.LAST_OK_KEY + "react hiring", value=last_run.isoformat()))
+    before, after = post("saved before the last run " * 5), post("saved after the last run " * 5)
+    session.add(
+        RawPost(
+            text=before["text"], text_hash=text_hash(before["text"]), scraped_at=last_run - timedelta(hours=1)
+        )
+    )
+    session.add(
+        RawPost(
+            text=after["text"], text_hash=text_hash(after["text"]), scraped_at=last_run + timedelta(minutes=5)
+        )
+    )
+    session.commit()
+
+    check = scraper.coverage_check("react hiring")
+    unseen_old, unseen_new = post("never saved, 5 hours old " * 5, "5h"), post("never saved, new " * 5, "30m")
+    # saved after the last run started (another search, same cycle): not proof it was covered
+    assert check([before, after, unseen_old, unseen_new]) == [True, False, True, False]
+    assert scraper.coverage_check("vue hiring") is None  # per search
+
+
+def test_scrape_search_waits_for_posts_instead_of_a_fixed_pause():
+    clock = FakeClock()
+    sleeps = []
+    page = fake_page([[GOOD]])
+    scraper.scrape_search(page, "x", 600, sleep=lambda s: (sleeps.append(s), clock.sleep(s)), clock=clock)
+    page.wait_for_selector.assert_called_once_with(scraper.POSTS_SELECTOR, timeout=scraper.PAGE_TIMEOUT_MS)
+    assert all(2 <= s <= 5 for s in sleeps)  # only the human-like pauses between scrolls are left
+
+
+def test_no_posts_within_30_seconds_is_a_timeout():
+    page = fake_page([[GOOD]])
+    page.wait_for_selector.side_effect = PlaywrightTimeoutError("no posts")
+    with pytest.raises(PlaywrightTimeoutError):
+        scraper.scrape_search(page, "x", 600, sleep=lambda s: None, clock=FakeClock())
+
+
+def test_no_posts_because_logged_out_is_reported_as_logout():
+    page = fake_page([], url="https://www.linkedin.com/checkpoint/challenge")
+    page.wait_for_selector.side_effect = PlaywrightTimeoutError("no posts")
+    with pytest.raises(scraper.LoggedOutError):
+        scraper.scrape_search(page, "x", 600, sleep=lambda s: None, clock=FakeClock())
+
+
+def test_every_call_into_the_page_has_a_timeout():
+    clock = FakeClock()
+    page = fake_page([[GOOD]])
+    scraper.scrape_search(page, "x", 600, idle_seconds=1, sleep=clock.sleep, clock=clock)
+    page.evaluate.assert_not_called()  # evaluate would wait forever on a frozen page
+    assert all(
+        0 < c.kwargs["timeout"] <= scraper.JS_TIMEOUT_MS for c in page.wait_for_function.call_args_list
+    )
+
+
+def test_run_js_returns_falsy_values_and_passes_the_argument():
+    page = MagicMock()
+    page.wait_for_function.return_value.json_value.return_value = {"value": 0}
+    assert scraper._run_js(page, "(n) => n - n", 7, timeout_ms=500) == 0
+    expression = page.wait_for_function.call_args.args[0]
+    assert expression.startswith("(arg) => ({ value: (") and "(n) => n - n" in expression
+    assert page.wait_for_function.call_args.kwargs == {"arg": 7, "timeout": 500}
+
+
+def test_a_frozen_page_cannot_hold_a_search_longer_than_4_minutes():
+    clock = FakeClock()
+    page = fake_page([[post(f"post {i} " * 10)] for i in range(1000)])  # never idle
+
+    def slow(expression, arg=None, timeout=None):
+        clock.t += timeout / 1000  # every call hangs until its timeout...
+        raise PlaywrightTimeoutError("Timeout exceeded")
+
+    page.wait_for_function.side_effect = slow
+    with pytest.raises(PlaywrightTimeoutError):
+        scraper.scrape_search(page, "x", max_seconds=600, sleep=clock.sleep, clock=clock)
+    assert clock.t <= scraper.MAX_SEARCH_SECONDS  # ...and the first one already ends the search
+
+
+def test_search_budget_shrinks_the_last_timeout():
+    clock = FakeClock()
+    page = fake_page([[post(f"post {i} " * 10)] for i in range(1000)])
+    timeouts = []
+    real = page.wait_for_function.side_effect
+
+    def record(expression, arg=None, timeout=None):
+        timeouts.append(timeout)
+        return real(expression, arg, timeout)
+
+    page.wait_for_function.side_effect = record
+    with pytest.raises(PlaywrightTimeoutError, match="longer than 4 minutes"):
+        # the scroll time limit (10 min) is longer than the 4-minute budget
+        scraper.scrape_search(page, "x", max_seconds=600, idle_seconds=600, sleep=clock.sleep, clock=clock)
+    assert clock.t <= scraper.MAX_SEARCH_SECONDS + 5
+    assert min(timeouts) < scraper.JS_TIMEOUT_MS  # near the end, a call gets only the time left
+
+
+def test_run_scrape_remembers_each_search_it_read(monkeypatch, engine, session):
+    page = fake_page([[GOOD]], url="https://www.linkedin.com/feed/")
+    mock_playwright(monkeypatch, page)
+    clock = FakeClock()
+    monkeypatch.setattr(scraper, "_now", clock)
+    assert scraper.try_start(1)
+    scraper.run_scrape(["react hiring"], sleep=clock.sleep)
+    assert session.get(AppState, scraper.LAST_OK_KEY + "react hiring") is not None
+
+
+def test_author_and_links_are_saved(session):
+    good = dict(GOOD, author="Asha Rao", author_url="https://www.linkedin.com/in/asha-rao/")
+    good["post_url"] = "https://www.linkedin.com/feed/update/urn:li:activity:1/"
+    bad = dict(SEEKER, author_url="javascript:alert(1)", post_url="https://evil.example/x")
+    scraper.save_posts(session, [good, bad])
+    rows = {r.author: r for r in session.exec(select(RawPost)).all()}
+    assert rows["Asha Rao"].author_url == "https://www.linkedin.com/in/asha-rao/"
+    assert rows["Asha Rao"].post_url == "https://www.linkedin.com/feed/update/urn:li:activity:1/"
+    assert rows["Bob"].author_url is None and rows["Bob"].post_url is None  # only LinkedIn links
+
+
+def timing_out_page(goto_results):
+    page = fake_page([[GOOD]] * 20, url="https://www.linkedin.com/feed/")
+    page.goto.side_effect = goto_results
+    return page
+
+
+def test_three_timeouts_stop_the_run_and_warn(monkeypatch, engine):
+    timeout = PlaywrightTimeoutError("Timeout 30000ms exceeded")
+    page = timing_out_page([None, timeout, timeout, None, timeout, None, None])  # login, a, b, c, d...
+    context = mock_playwright(monkeypatch, page)
+    context.new_page.return_value = page  # a fresh tab after each timeout
+    sent = []
+    monkeypatch.setattr(scraper.notify, "notify", lambda title, text: sent.append((title, text)))
+    clock = FakeClock()
+    monkeypatch.setattr(scraper, "_now", clock)
+    assert scraper.try_start(6)
+    scraper.run_scrape(["a", "b", "c", "d", "e", "f"], max_minutes=1, sleep=clock.sleep)
+    s = scraper.get_status()
+    assert s["searches_done"] == 1  # only "c" worked; "e" and "f" were never tried
+    assert page.goto.call_count == 5
+    assert "3 searches timed out" in s["error"] and s["running"] is False and not s["blocked"]
+    assert sent and sent[0][0] == "LinkedIn scraping stopped"
+
+
+def test_two_timeouts_go_on_with_a_fresh_tab(monkeypatch, engine):
+    timeout = PlaywrightTimeoutError("Timeout 30000ms exceeded")
+    page = timing_out_page([None, timeout])
+    context = mock_playwright(monkeypatch, page)
+    fresh = fake_page([[GOOD]], url="https://www.linkedin.com/search/")
+    context.new_page.return_value = fresh
+    monkeypatch.setattr(scraper.notify, "notify", lambda *a: pytest.fail("no warning for 1 timeout"))
+    clock = FakeClock()
+    monkeypatch.setattr(scraper, "_now", clock)
+    assert scraper.try_start(2)
+    scraper.run_scrape(["a", "b"], max_minutes=1, sleep=clock.sleep)
+    page.close.assert_called_once()  # the possibly frozen tab is closed
+    assert scraper.get_status()["jobs_created"] == 1  # "b" ran on the fresh tab
+
+
+def test_closed_browser_stops_the_run_instead_of_failing_every_search(monkeypatch, engine):
+    page = fake_page([], url="https://www.linkedin.com/feed/")
+    context = mock_playwright(monkeypatch, page)
+    page.goto.side_effect = [None, PlaywrightError("Target page, context or browser has been closed")]
+    page.is_closed.return_value = True
+    context.new_page.side_effect = PlaywrightError("Browser has been closed")
+    sleeps = []
+    assert scraper.try_start(3)
+    scraper.run_scrape(["a", "b", "c"], sleep=sleeps.append)
+    s = scraper.get_status()
+    assert "browser window was closed" in s["error"] and s["running"] is False
+    assert page.goto.call_count == 2  # the login check and search "a"; "b" and "c" never tried
+    assert not any(20 <= x <= 60 for x in sleeps)  # no pointless waits between dead searches
+
+
+def test_closed_tab_gets_a_new_tab_and_goes_on(monkeypatch, engine):
+    page = fake_page([], url="https://www.linkedin.com/feed/")
+    context = mock_playwright(monkeypatch, page)
+    page.goto.side_effect = [None, PlaywrightError("Target page has been closed")]
+    page.is_closed.return_value = True
+    new_page = fake_page([[GOOD]], url="https://www.linkedin.com/search/")
+    context.new_page.return_value = new_page
+    clock = FakeClock()
+    monkeypatch.setattr(scraper, "_now", clock)
+    assert scraper.try_start(2)
+    scraper.run_scrape(["a", "b"], max_minutes=1, sleep=clock.sleep)
+    assert scraper.get_status()["jobs_created"] == 1  # search "b" ran on the new tab
+
+
+# ---------- the real JavaScript, in a real (headless, offline) browser ----------
+
+LAYOUT_2026 = """<html><body><div data-testid="lazy-column">
+<div role="listitem"><a href="https://www.linkedin.com/in/asha-rao/?mini=1"><img></a>
+  <a href="https://www.linkedin.com/in/asha-rao/?mini=1"><p>Asha Rao</p><p>• 3rd+</p></a><p>9m •</p>
+  <p data-testid="expandable-text-box">We are hiring a React developer. Ping
+    <a href="https://www.linkedin.com/in/someone-else/">Someone Else</a> or mail hr@acme.com</p></div>
+<div role="listitem"><a href="https://www.linkedin.com/company/c11/"><span aria-hidden="true">C11</span></a>
+  <span>3h •</span>
+  <p data-testid="expandable-text-box">Another post about hiring JavaScript developers, mail jobs@c11.com</p>
+</div></div></body></html>"""
+
+
+@pytest.fixture
+def browser_page():
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as pw:
+        try:
+            browser = pw.chromium.launch(headless=True)
+        except PlaywrightError:
+            try:
+                browser = pw.chromium.launch(headless=True, channel="chrome")
+            except PlaywrightError:
+                pytest.skip("no browser installed for Playwright")
+        page = browser.new_page()
+        yield page
+        browser.close()
+
+
+def test_page_javascript_reads_the_current_linkedin_layout(browser_page):
+    browser_page.set_content(LAYOUT_2026)
+    posts = scraper._run_js(browser_page, scraper.EXTRACT_JS)
+    assert [(p["author"], p["author_url"], p["age"]) for p in posts] == [
+        ("Asha Rao", "https://www.linkedin.com/in/asha-rao/", "9m •"),  # not "Someone Else" from the text
+        ("C11", "https://www.linkedin.com/company/c11/", "3h •"),
+    ]
+    assert scraper._run_js(browser_page, scraper.EXPAND_JS) == 0
+    scraper._run_js(browser_page, scraper.SCROLL_JS, scraper.SCROLL_PIXELS)
+
+
+def test_run_js_gives_up_on_a_frozen_page(browser_page):
+    browser_page.evaluate("setTimeout(() => { while (true) {} }, 20)")
+    browser_page.wait_for_timeout(200)
+    with pytest.raises(PlaywrightTimeoutError):
+        scraper._run_js(browser_page, scraper.EXTRACT_JS, timeout_ms=1000)

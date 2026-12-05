@@ -265,8 +265,10 @@ class AutomationOut(BaseModel):
     running: bool
     scheduler_started: bool
     next_run_at: datetime | None
+    next_scrape_at: datetime | None
     next_summary_at: datetime | None
     interval_hours: float
+    scrape_interval_hours: float
     auto_send: bool
     dry_run: bool
     scrape_paused: str | None

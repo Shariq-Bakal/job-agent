@@ -158,14 +158,16 @@ An empty value (`KEY=`) means "use the default". Relative paths are relative to 
 | `MY_STACK` | `MERN, React, Node.js, Full Stack, Frontend, Backend, Python, Django, Vue, JavaScript` | Told to the AI relevance check |
 | **Scraping** | | |
 | `SCRAPE_SEARCHES` | 9 searches | Comma list of LinkedIn search terms |
-| `MAX_MINUTES_PER_SEARCH` | `2` | Per search; stops earlier after 30 s with nothing new |
+| `MAX_MINUTES_PER_SEARCH` | `2` | Scrolling per search; stops earlier after 30 s with nothing new, or once it reaches posts the last run already read. A frozen page never holds a search longer than 4 min, and 3 timeouts in one run stop that run with a warning |
 | `BROWSER_MODE` | `chrome_profile` | `chrome_profile` = installed Chrome + `CHROME_PROFILE_DIR`; `chromium` = Playwright Chromium + `BROWSER_PROFILE_DIR` |
 | `CHROME_PROFILE_DIR` | `data/chrome_profile` | Chrome profile (keeps the LinkedIn login) |
 | `BROWSER_PROFILE_DIR` | `data/browser_profile` | Chromium profile |
 | **Automatic mode** | | |
 | `RUN_SCHEDULER` | `true` | Start the scheduler with the backend (it still waits for the Dashboard switch) |
 | `AUTO_SEND` | `false` | Let automatic mode send drafts that pass every check |
-| `SCHEDULE_HOURS` | `2` | How often a cycle runs |
+| `SCHEDULE_HOURS` | `2` | How often a cycle runs (draft, check replies, send) |
+| `SCRAPE_EVERY_HOURS` | `4` | How often LinkedIn is scraped (it throttles frequent scraping) |
+| `SCRAPE_DELAY_MAX_MINUTES` | `30` | A random 0 to N minutes added to each scrape time |
 | `MAX_DRAFTS_PER_RUN` | `20` | AI drafts per cycle (caps AI cost) |
 | `MIN_REVIEW_SCORE` | `8` | Reviewer score needed to auto-send |
 | `MAX_BOUNCE_RATE` | `0.05` | Above 5 % bounces in 24 h, sending pauses |
@@ -179,7 +181,9 @@ An empty value (`KEY=`) means "use the default". Relative paths are relative to 
 ## Automatic mode
 
 Turn it on with the switch on the Dashboard (it starts **off**). Every `SCHEDULE_HOURS` it runs
-one cycle, and "Run now" starts one at once. From a terminal:
+one cycle (draft, replies, send). LinkedIn is scraped on its own slower schedule: every
+`SCRAPE_EVERY_HOURS` plus a random 0 to `SCRAPE_DELAY_MAX_MINUTES` minutes. "Run now" runs
+everything at once, scraping included. From a terminal:
 `cd backend && .venv/bin/python -m app.automation --run-once`.
 
 ```

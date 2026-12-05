@@ -413,3 +413,53 @@ def test_technical_writer_scored_8_is_not_auto_sent(world, session):
     job = session.exec(select(Job)).one()
     assert job.status == JobStatus.needs_review and "doesn't fit" in job.reject_reason
     assert session.exec(select(Application)).all() == []
+
+
+# ---------- scraping has its own, slower schedule (LinkedIn throttles) ----------
+
+
+def test_the_two_hourly_cycle_does_not_scrape_and_the_scrape_job_only_scrapes(monkeypatch):
+    calls = []
+    monkeypatch.setattr(automation, "run_cycle", lambda trigger, steps=None: calls.append((trigger, steps)))
+    automation._scheduled_cycle()
+    automation._scheduled_scrape()
+    (cycle_trigger, cycle_steps), (scrape_trigger, scrape_steps) = calls
+    assert cycle_trigger == "schedule"
+    assert [name for name, _ in cycle_steps] == ["draft", "replies", "send"]
+    assert [name for name, _ in scrape_steps] == ["scrape"] and scrape_trigger == "schedule-scrape"
+    assert [name for name, _ in automation.STEPS] == ["scrape", "draft", "replies", "send"]  # "Run now"
+
+
+def test_scrape_runs_every_4_hours_plus_a_random_0_to_30_minutes(engine):
+    automation.start_scheduler()
+    try:
+        assert automation._next_run(automation.SCRAPE_JOB) is None  # off by default
+        automation.set_enabled(True)
+        job = automation.scheduler.get_job(automation.SCRAPE_JOB)
+        assert job.trigger.interval == timedelta(hours=4) and job.trigger.jitter == 30 * 60
+        next_scrape = automation._next_run(automation.SCRAPE_JOB)
+        wait = next_scrape - datetime.now(next_scrape.tzinfo)
+        assert timedelta(hours=3.9) < wait <= timedelta(hours=4, minutes=30)
+        cycle = automation._next_run(automation.CYCLE_JOB)
+        assert cycle - datetime.now(cycle.tzinfo) <= timedelta(hours=2)  # the rest stays every 2 h
+        automation.set_enabled(False)
+        assert automation._next_run(automation.SCRAPE_JOB) is None
+    finally:
+        automation.stop_scheduler()
+        automation.scheduler = None
+
+
+def test_a_long_scrape_does_not_make_the_cycle_skip(world, session):
+    deps = world()
+    assert automation._scrape_run_lock.acquire()  # a scheduled scrape is running
+    try:
+        assert automation.run_cycle("schedule-scrape", deps, steps=automation.SCRAPE_STEPS) is None
+        assert automation.run_cycle("schedule", deps, steps=automation.CYCLE_STEPS) is not None
+        assert set(json.loads(last_run(session).results)) == {"draft", "replies", "send"}
+    finally:
+        automation._scrape_run_lock.release()
+
+
+def test_status_shows_the_next_scrape(client):
+    data = client.get("/automation").json()
+    assert "next_scrape_at" in data and data["scrape_interval_hours"] == 4

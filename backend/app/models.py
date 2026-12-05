@@ -36,6 +36,7 @@ class ApplicationStatus(StrEnum):
 class RawPost(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     author: str | None = None
+    author_url: str | None = None  # profile link, to message the recruiter
     headline: str | None = None
     text: str
     post_url: str | None = None
