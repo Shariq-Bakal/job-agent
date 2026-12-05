@@ -48,10 +48,8 @@ def measure(client, make_path):
     times, queries = [], set()
     for i in range(WARMUP + RUNS):
         path = make_path(i)
-        if isinstance(path, tuple):  # ("PATCH", path, body): a write request
-            r = client.request(path[0], path[1], json=path[2])
-        else:
-            r = client.get(path)
+        # ("PATCH", path, body) is a write request
+        r = client.request(path[0], path[1], json=path[2]) if isinstance(path, tuple) else client.get(path)
         assert r.status_code == 200, (path, r.text[:200])
         if i >= WARMUP:
             times.append(float(r.headers["X-Process-Time-ms"]))

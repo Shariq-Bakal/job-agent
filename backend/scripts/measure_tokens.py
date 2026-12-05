@@ -54,9 +54,8 @@ def main() -> None:
             select(Job).where(Job.status == JobStatus.drafted).order_by(Job.id).limit(limit)
         ).all()
         print(f"Measuring {len(jobs)} drafted job(s); nothing will be saved.\n")
-        print(
-            f"{'job':>5}  {'role':<28} {'calls':>5} {'input':>7} {'output':>7} {'total':>7}  writer -> reviewer"
-        )
+        columns = f"{'job':>5}  {'role':<28} {'calls':>5} {'input':>7} {'output':>7} {'total':>7}"
+        print(f"{columns}  writer -> reviewer")
         totals = []
         for job in jobs:
             try:

@@ -219,9 +219,8 @@ def main() -> None:
         print(f"  #{j.id:<4} {j.reject_reason.removeprefix('recheck: ')[:110]}")
     print("\nKept jobs (please check these):")
     for j in r["kept"]:
-        print(
-            f"  #{j.id:<4} [{j.status}] {j.role or '(no title yet)'} | {j.company or '?'} | {j.location or '?'}"
-        )
+        where = f"{j.company or '?'} | {j.location or '?'}"
+        print(f"  #{j.id:<4} [{j.status}] {j.role or '(no title yet)'} | {where}")
     for j, why in r["not_checked"]:
         print(f"  NOTE #{j.id}: AI check skipped ({why[:100]})")
 
