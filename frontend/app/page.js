@@ -7,9 +7,20 @@ import StatCard from "@/components/StatCard";
 import RecentDrafts from "@/components/RecentDrafts";
 import UsagePanel from "@/components/UsagePanel";
 import {
-  getAutomation, getDraftBatchStatus, getScrapeStatus, getRecentDrafts, getSendStatus, getStats, getUsage,
-  resumeAutomation, runAutomationNow, setAutomationEnabled,
-  startDraftBatch, startScrape, startSending, stopSending,
+  getAutomation,
+  getDraftBatchStatus,
+  getScrapeStatus,
+  getRecentDrafts,
+  getSendStatus,
+  getStats,
+  getUsage,
+  resumeAutomation,
+  runAutomationNow,
+  setAutomationEnabled,
+  startDraftBatch,
+  startScrape,
+  startSending,
+  stopSending,
 } from "@/lib/api";
 
 const POLL_MS = 3000;
@@ -27,12 +38,19 @@ export default function Dashboard() {
 
   // Load everything the dashboard shows (6 requests in parallel), then store it.
   const refresh = useCallback(
-    () => loadAll()
-      .then(({ s, sc, b, se, a, u, d }) => {
-        setStats(s); setScrape(sc); setBatch(b); setSend(se); setAuto(a); setUsage(u); setDrafts(d);
-        setError(null);
-      })
-      .catch((e) => setError(e.message)),
+    () =>
+      loadAll()
+        .then(({ s, sc, b, se, a, u, d }) => {
+          setStats(s);
+          setScrape(sc);
+          setBatch(b);
+          setSend(se);
+          setAuto(a);
+          setUsage(u);
+          setDrafts(d);
+          setError(null);
+        })
+        .catch((e) => setError(e.message)),
     [],
   );
 
@@ -69,15 +87,22 @@ export default function Dashboard() {
       {stats && <DryRunBadge dryRun={stats.dry_run} />}
       <ErrorBox error={error} onRetry={refresh} />
 
-      <AutomationPanel auto={auto} busy={busy}
+      <AutomationPanel
+        auto={auto}
+        busy={busy}
         onToggle={(on) => run("toggle", () => setAutomationEnabled(on))}
         onRunNow={() => run("runnow", runAutomationNow)}
-        onResume={(what) => run(`resume-${what}`, () => resumeAutomation(what))} />
+        onResume={(what) => run(`resume-${what}`, () => resumeAutomation(what))}
+      />
 
       {stats && (
         <div className="grid grid-cols-2 gap-4 md:grid-cols-5">
           <StatCard label="New jobs" value={counts.new} />
-          <StatCard label="Drafted" value={(counts.drafted || 0) + (counts.needs_review || 0)} hint="waiting for your review" />
+          <StatCard
+            label="Drafted"
+            value={(counts.drafted || 0) + (counts.needs_review || 0)}
+            hint="waiting for your review"
+          />
           <StatCard label="Approved" value={counts.approved} hint="ready to send" />
           <StatCard label="Sent today" value={stats.sent_today} hint={`limit ${stats.daily_limit}`} />
           <StatCard label="Follow-ups due" value={stats.followups_due} />
@@ -86,16 +111,22 @@ export default function Dashboard() {
 
       <div className="grid gap-4 md:grid-cols-3">
         <Panel title="1. Find jobs on LinkedIn">
-          <Button onClick={() => run("scrape", startScrape)} busy={busy === "scrape"}
-            disabled={scrape?.running}>
+          <Button
+            onClick={() => run("scrape", startScrape)}
+            busy={busy === "scrape"}
+            disabled={scrape?.running}
+          >
             {scrape?.running ? "Scraping..." : "Start scraping"}
           </Button>
           <ScrapeProgress s={scrape} />
         </Panel>
 
         <Panel title="2. Draft emails with AI">
-          <Button onClick={() => run("batch", () => startDraftBatch(10))} busy={busy === "batch"}
-            disabled={batch?.running || !counts.new}>
+          <Button
+            onClick={() => run("batch", () => startDraftBatch(10))}
+            busy={busy === "batch"}
+            disabled={batch?.running || !counts.new}
+          >
             {batch?.running ? "Drafting..." : "Draft 10 new jobs"}
           </Button>
           <BatchProgress b={batch} />
@@ -103,8 +134,12 @@ export default function Dashboard() {
 
         <Panel title="3. Send approved emails">
           <div className="flex gap-2">
-            <Button variant="success" onClick={() => run("send", startSending)} busy={busy === "send"}
-              disabled={send?.running || !counts.approved}>
+            <Button
+              variant="success"
+              onClick={() => run("send", startSending)}
+              busy={busy === "send"}
+              disabled={send?.running || !counts.approved}
+            >
               {send?.running ? "Sending..." : "Send approved"}
             </Button>
             {send?.running && (
@@ -125,7 +160,12 @@ export default function Dashboard() {
 
 async function loadAll() {
   const [s, sc, b, se, a, u, d] = await Promise.all([
-    getStats(), getScrapeStatus(), getDraftBatchStatus(), getSendStatus(), getAutomation(), getUsage(),
+    getStats(),
+    getScrapeStatus(),
+    getDraftBatchStatus(),
+    getSendStatus(),
+    getAutomation(),
+    getUsage(),
     getRecentDrafts(10),
   ]);
   return { s, sc, b, se, a, u, d };
@@ -141,7 +181,11 @@ function Panel({ title, children }) {
 }
 
 function Line({ label, value }) {
-  return <div><span className="text-gray-500">{label}:</span> {value}</div>;
+  return (
+    <div>
+      <span className="text-gray-500">{label}:</span> {value}
+    </div>
+  );
 }
 
 function ScrapeProgress({ s }) {
@@ -175,9 +219,15 @@ function SendProgress({ s }) {
     <div className="space-y-0.5 text-sm">
       <Line label="Sent today" value={`${s.sent_today} (remaining ${s.remaining_today})`} />
       {s.running && <Line label="Now sending to" value={s.current_email || "waiting (random delay)..."} />}
-      {s.started_at && <Line label="This run" value={`${s.sent} sent, ${s.bounced} bounced, ${s.skipped.length} skipped`} />}
+      {s.started_at && (
+        <Line label="This run" value={`${s.sent} sent, ${s.bounced} bounced, ${s.skipped.length} skipped`} />
+      )}
       {s.stopped_reason && <p className="text-orange-700">Stopped: {s.stopped_reason}</p>}
-      {s.errors?.map((e, i) => <p key={i} className="text-xs text-red-700">{e}</p>)}
+      {s.errors?.map((e, i) => (
+        <p key={i} className="text-xs text-red-700">
+          {e}
+        </p>
+      ))}
     </div>
   );
 }

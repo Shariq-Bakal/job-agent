@@ -1,6 +1,7 @@
 """Follow-ups: one per recruiter, after FOLLOW_UP_DAYS, same thread, counted in DAILY_LIMIT.
 Gmail is a fake SMTP object; nothing leaves the machine."""
-from datetime import datetime, timedelta, timezone
+
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlmodel import select
@@ -17,14 +18,27 @@ def profile(monkeypatch):
 
 
 def sent_app(session, email, days_ago, status=ApplicationStatus.sent, msg_id=None, **extra):
-    job = Job(email=email, email_domain=email.split("@")[1], status=JobStatus.sent,
-              role="React Developer", company="Acme", author_name="Asha Rao")
+    job = Job(
+        email=email,
+        email_domain=email.split("@")[1],
+        status=JobStatus.sent,
+        role="React Developer",
+        company="Acme",
+        author_name="Asha Rao",
+    )
     session.add(job)
     session.commit()
-    sent_at = datetime.now(timezone.utc) - timedelta(days=days_ago)
-    app = Application(job_id=job.id, email=email, subject="React Developer application",
-                      sent_at=sent_at, follow_up_on=sent_at + timedelta(days=5), status=status,
-                      message_id=msg_id or f"<orig-{email}>", **extra)
+    sent_at = datetime.now(UTC) - timedelta(days=days_ago)
+    app = Application(
+        job_id=job.id,
+        email=email,
+        subject="React Developer application",
+        sent_at=sent_at,
+        follow_up_on=sent_at + timedelta(days=5),
+        status=status,
+        message_id=msg_id or f"<orig-{email}>",
+        **extra,
+    )
     session.add(app)
     session.commit()
     return app
@@ -32,8 +46,11 @@ def sent_app(session, email, days_ago, status=ApplicationStatus.sent, msg_id=Non
 
 def run(fake_factory=None, waits=None):
     assert mailer.try_start()
-    mailer.run_queue(smtp_factory=fake_factory or factory(),
-                     wait=(waits if waits is not None else []).append, followups=True)
+    mailer.run_queue(
+        smtp_factory=fake_factory or factory(),
+        wait=(waits if waits is not None else []).append,
+        followups=True,
+    )
     return mailer.status
 
 
@@ -66,13 +83,16 @@ def test_maximum_one_followup(session, cfg, engine):  # noqa: F811
     assert run().followups_sent == 0  # second run: already followed up
 
 
-@pytest.mark.parametrize("status, extra", [
-    (ApplicationStatus.replied, {}),
-    (ApplicationStatus.interview, {}),
-    (ApplicationStatus.rejected, {}),
-    (ApplicationStatus.bounced, {}),
-    (ApplicationStatus.sent, {"replied_at": datetime.now(timezone.utc)}),
-])
+@pytest.mark.parametrize(
+    "status, extra",
+    [
+        (ApplicationStatus.replied, {}),
+        (ApplicationStatus.interview, {}),
+        (ApplicationStatus.rejected, {}),
+        (ApplicationStatus.bounced, {}),
+        (ApplicationStatus.sent, {"replied_at": datetime.now(UTC)}),
+    ],
+)
 def test_a_reply_or_bounce_stops_followups(session, cfg, engine, status, extra):  # noqa: F811
     sent_app(session, "hr@acme.com", days_ago=9, status=status, **extra)
     assert run().followups_sent == 0
@@ -88,11 +108,11 @@ def test_no_followup_without_a_thread_id(session, cfg, engine):  # noqa: F811
 
 def test_followups_count_toward_the_daily_limit(session, cfg, engine):  # noqa: F811
     cfg(DAILY_LIMIT=2)
-    approved_job(session, "new@other.com")   # 1 new email today
+    approved_job(session, "new@other.com")  # 1 new email today
     sent_app(session, "a@acme.com", days_ago=6)
     sent_app(session, "b@beta.com", days_ago=6)
     status = run()
-    assert status.sent == 1 and status.followups_sent == 1      # 1 + 1 = limit 2
+    assert status.sent == 1 and status.followups_sent == 1  # 1 + 1 = limit 2
     assert status.stopped_reason == "daily limit reached (2)"
     assert mailer.sent_today(session) == 2
 
@@ -118,6 +138,7 @@ def test_dry_run_followup_is_printed_not_sent(session, cfg, engine, capsys):  # 
 
 def test_followup_to_refused_address_is_bounced(session, cfg, engine):  # noqa: F811
     import smtplib
+
     app = sent_app(session, "gone@acme.com", days_ago=6)
     refused = smtplib.SMTPRecipientsRefused({"gone@acme.com": (550, b"no such user")})
     status = run(factory(fail={"gone@acme.com": refused}))

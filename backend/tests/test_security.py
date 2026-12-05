@@ -1,4 +1,5 @@
 """The API can send real emails, so other websites must not be able to call it."""
+
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -26,9 +27,14 @@ def test_our_frontend_origin_is_allowed(client):
 
 
 def test_preflight_from_frontend_allows_app_header(client):
-    r = client.options("/jobs/1/approve", headers={
-        "Origin": "http://localhost:3000", "Access-Control-Request-Method": "POST",
-        "Access-Control-Request-Headers": "content-type,x-job-agent"})
+    r = client.options(
+        "/jobs/1/approve",
+        headers={
+            "Origin": "http://localhost:3000",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type,x-job-agent",
+        },
+    )
     assert r.status_code == 200
 
 

@@ -1,4 +1,5 @@
 """Tests for app/filters.py, built from real bugs in the old project."""
+
 from types import SimpleNamespace
 
 import pytest
@@ -14,6 +15,7 @@ def evaluate(text, **kw):
 
 
 # ---------- the cases from the old project ----------
+
 
 def test_job_seeker_post_is_rejected():
     r = evaluate("I'm looking for new opportunities as a MERN Stack Developer, reach me at x@gmail.com")
@@ -59,19 +61,34 @@ def test_same_email_different_case_normalizes_the_same():
 
 # ---------- normalize / extract emails ----------
 
-@pytest.mark.parametrize("raw, expected", [
-    ("  HR@Acme.COM ", "hr@acme.com"),
-    ("hr@acme.com.", "hr@acme.com"),
-    ("mailto:Jobs@Acme.io", "jobs@acme.io"),
-])
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        ("  HR@Acme.COM ", "hr@acme.com"),
+        ("hr@acme.com.", "hr@acme.com"),
+        ("mailto:Jobs@Acme.io", "jobs@acme.io"),
+    ],
+)
 def test_normalize_email(raw, expected):
     assert f.normalize_email(raw) == expected
 
 
-@pytest.mark.parametrize("bad", [
-    "logo@2x.PNG", "icon@3x.webp", "noreply@company.com", "no-reply@x.com", "test@company.com",
-    "abc@sentry.io", "user@domain.com", "yourname@gmail.com", "me@email.com", "x@wixpress.com",
-])
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "logo@2x.PNG",
+        "icon@3x.webp",
+        "noreply@company.com",
+        "no-reply@x.com",
+        "test@company.com",
+        "abc@sentry.io",
+        "user@domain.com",
+        "yourname@gmail.com",
+        "me@email.com",
+        "x@wixpress.com",
+    ],
+)
 def test_blocked_emails(bad):
     assert f.extract_emails(f"write to {bad} now") == []
 
@@ -83,10 +100,17 @@ def test_extract_emails_dedupes_and_keeps_order():
 
 # ---------- seeker / hiring ----------
 
-@pytest.mark.parametrize("text", [
-    "#OpenToWork React developer", "I am looking for a frontend role", "Hire me! I know Node",
-    "Please find my resume attached", "I’m looking for a job (curly apostrophe)",
-])
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "#OpenToWork React developer",
+        "I am looking for a frontend role",
+        "Hire me! I know Node",
+        "Please find my resume attached",
+        "I’m looking for a job (curly apostrophe)",
+    ],
+)
 def test_seeker_phrases(text):
     assert f.is_job_seeker_post(text)
 
@@ -95,58 +119,97 @@ def test_recruiter_saying_we_are_looking_is_not_a_seeker():
     assert not f.is_job_seeker_post("We are looking for a React developer")
 
 
-@pytest.mark.parametrize("text, expected", [
-    ("We are hiring!", True), ("We're looking for a dev", True), ("2 openings", True),
-    ("Send your CV to x", True), ("Apply now", True),
-    ("looking for an opportunity", False), ("Great opportunity to learn", False),
-    ("jobless and applying", False),
-])
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("We are hiring!", True),
+        ("We're looking for a dev", True),
+        ("2 openings", True),
+        ("Send your CV to x", True),
+        ("Apply now", True),
+        ("looking for an opportunity", False),
+        ("Great opportunity to learn", False),
+        ("jobless and applying", False),
+    ],
+)
 def test_hiring_signal(text, expected):
     assert f.has_hiring_signal(text) is expected
 
 
 # ---------- reject words ----------
 
-@pytest.mark.parametrize("text, word", [
-    ("Sr. React Developer", "sr."), ("Tech Lead - Node", "lead"), ("Angular developer", "angular"),
-    ("ASP.NET developer", ".net"), ("C# .NET Core", ".net"), ("Unpaid internship", "unpaid"),
-    ("W2 only, no C2C", "c2c"), ("Sales executive", "sales"), ("USC/GC only", "usc/gc"),
-])
+
+@pytest.mark.parametrize(
+    "text, word",
+    [
+        ("Sr. React Developer", "sr."),
+        ("Tech Lead - Node", "lead"),
+        ("Angular developer", "angular"),
+        ("ASP.NET developer", ".net"),
+        ("C# .NET Core", ".net"),
+        ("Unpaid internship", "unpaid"),
+        ("W2 only, no C2C", "c2c"),
+        ("Sales executive", "sales"),
+        ("USC/GC only", "usc/gc"),
+    ],
+)
 def test_reject_words(text, word):
     assert f.find_reject_word(text) == word
 
 
-@pytest.mark.parametrize("text", [
-    "Send CV to jobs@company.net", "Leading startup", "Seniority not required",
-    "Email the hiring manager", "Visit https://lead.example.org",
-])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Send CV to jobs@company.net",
+        "Leading startup",
+        "Seniority not required",
+        "Email the hiring manager",
+        "Visit https://lead.example.org",
+    ],
+)
 def test_reject_words_need_whole_words(text):
     assert f.find_reject_word(text) is None
 
 
 # ---------- years ----------
 
-@pytest.mark.parametrize("text, years", [
-    ("3-5 years", 3), ("5+ yrs", 5), ("2 to 4 years", 2), ("1 – 3 Years", 1),
-    ("Experience: 2 years", 2), ("Freshers welcome", 0), ("no numbers", None),
-    ("Founded 10 years ago, we need 1-2 years exp", 1),
-    ("Junior 0-2 years, mid 4+ years", 0),
-])
+
+@pytest.mark.parametrize(
+    "text, years",
+    [
+        ("3-5 years", 3),
+        ("5+ yrs", 5),
+        ("2 to 4 years", 2),
+        ("1 – 3 Years", 1),
+        ("Experience: 2 years", 2),
+        ("Freshers welcome", 0),
+        ("no numbers", None),
+        ("Founded 10 years ago, we need 1-2 years exp", 1),
+        ("Junior 0-2 years, mid 4+ years", 0),
+    ],
+)
 def test_min_years(text, years):
     assert f.min_years_required(text) == years
 
 
 # ---------- technologies ----------
 
+
 def test_technologies_whole_words():
     text = "MERN role: React.js, Node, MongoDB, full-stack, Next.js"
     assert f.detect_technologies(text) == ["React", "Next.js", "Node.js", "MongoDB", "MERN", "Full Stack"]
 
 
-@pytest.mark.parametrize("text", [
-    "Great reaction!", "Nodes in a graph", "Express your interest", "Read the revue at the venue",
-    "email react@company.dev",
-])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Great reaction!",
+        "Nodes in a graph",
+        "Express your interest",
+        "Read the revue at the venue",
+        "email react@company.dev",
+    ],
+)
 def test_no_false_technology_matches(text):
     techs = f.detect_technologies(text)
     assert "React" not in techs and "Node.js" not in techs and "Express" not in techs
@@ -155,11 +218,19 @@ def test_no_false_technology_matches(text):
 
 # ---------- TEN ----------
 
-@pytest.mark.parametrize("text, blocked", [
-    ("Join TEN today", True), ("T.E.N community hiring", True),
-    ("The Entrepreneurship Network is hiring", True), ("the entrepreneurship network", True),
-    ("We have ten openings", False), ("Ten developers needed", False), ("attention", False),
-])
+
+@pytest.mark.parametrize(
+    "text, blocked",
+    [
+        ("Join TEN today", True),
+        ("T.E.N community hiring", True),
+        ("The Entrepreneurship Network is hiring", True),
+        ("the entrepreneurship network", True),
+        ("We have ten openings", False),
+        ("Ten developers needed", False),
+        ("attention", False),
+    ],
+)
 def test_ten(text, blocked):
     assert f.is_ten_post(text) is blocked
 
@@ -171,6 +242,7 @@ def test_ten_in_author_headline_is_blocked():
 
 
 # ---------- location ----------
+
 
 def test_location():
     assert f.matches_location("anything", [])
@@ -185,6 +257,7 @@ def test_location_rejection_in_evaluate():
 
 
 # ---------- hash and check order ----------
+
 
 def test_text_hash_ignores_case_and_spacing():
     assert f.text_hash("Hello   World\n") == f.text_hash("hello world")
@@ -206,7 +279,6 @@ def test_no_email_is_checked_first():
     assert evaluate("#OpenToWork senior react").reason == "no valid email"
 
 
-
 # ---------- only software developer jobs on my stack (real examples) ----------
 
 from tests.data.real_posts import OMAN_GYNECOLOGIST, REACT_REMOTE, SIEMENS_TECHNICAL_WRITER  # noqa: E402
@@ -226,7 +298,7 @@ def test_real_siemens_technical_writer_is_rejected():
 def test_real_oman_gynecologist_is_rejected():
     r = check(OMAN_GYNECOLOGIST)
     assert not r.passed and "GYNECOLOGIST" in r.reason.upper()
-    assert "Vue.js" not in f.detect_technologies(OMAN_GYNECOLOGIST)   # "Pearson VUE" is not Vue
+    assert "Vue.js" not in f.detect_technologies(OMAN_GYNECOLOGIST)  # "Pearson VUE" is not Vue
 
 
 def test_real_react_developer_remote_passes():
@@ -234,30 +306,55 @@ def test_real_react_developer_remote_passes():
     assert r.passed and r.reason is None and r.technologies == ["React", "JavaScript"]
 
 
-@pytest.mark.parametrize("title", [
-    "React Developer", "Frontend Developer", "Python Developer", "MERN Stack Developer", "SDE 1",
-    "Node.js Backend Developer", "Software Engineer", "Full Stack Engineer (Python/Django)",
-    "Java + React Full Stack Developer", "Vue.js Developer",
-])
+@pytest.mark.parametrize(
+    "title",
+    [
+        "React Developer",
+        "Frontend Developer",
+        "Python Developer",
+        "MERN Stack Developer",
+        "SDE 1",
+        "Node.js Backend Developer",
+        "Software Engineer",
+        "Full Stack Engineer (Python/Django)",
+        "Java + React Full Stack Developer",
+        "Vue.js Developer",
+    ],
+)
 def test_developer_titles_pass(title):
     assert f.title_problem(title) is None
 
 
-@pytest.mark.parametrize("title, reason", [
-    ("Technical Writer", "not a developer role"), ("Female Staff Nurse", "not a developer role"),
-    ("Gynecologist", "not a developer role"), ("Sales Executive", "not a developer role"),
-    ("HR Recruiter", "not a developer role"), ("UI/UX Designer", "not a developer role"),
-    ("QA Engineer", "not a developer role"), ("DevOps Engineer", "not a developer role"),
-    ("Data Scientist", "not a developer role"), ("AI/ML Engineer", "not a developer role"),
-    ("ML Engineer", "not a developer role"), ("Customer Support Executive", "not a developer role"),
-    ("Data Entry Operator", "not a developer role"), ("Accountant", "not a developer role"),
-    ("Java Full Stack Developer", "wrong stack"), (".NET Developer", "wrong stack"),
-    ("PHP Laravel Developer", "wrong stack"), ("Golang Backend Engineer", "wrong stack"),
-    ("Android Developer", "wrong stack"), ("iOS Developer", "wrong stack"),
-    ("Salesforce Developer", "wrong stack"),
-    ("SAP ABAP Developer", "wrong stack"), ("ServiceNow Developer", "wrong stack"),
-    ("WordPress Developer", "wrong stack"), ("Perl Developer", "wrong stack"),
-])
+@pytest.mark.parametrize(
+    "title, reason",
+    [
+        ("Technical Writer", "not a developer role"),
+        ("Female Staff Nurse", "not a developer role"),
+        ("Gynecologist", "not a developer role"),
+        ("Sales Executive", "not a developer role"),
+        ("HR Recruiter", "not a developer role"),
+        ("UI/UX Designer", "not a developer role"),
+        ("QA Engineer", "not a developer role"),
+        ("DevOps Engineer", "not a developer role"),
+        ("Data Scientist", "not a developer role"),
+        ("AI/ML Engineer", "not a developer role"),
+        ("ML Engineer", "not a developer role"),
+        ("Customer Support Executive", "not a developer role"),
+        ("Data Entry Operator", "not a developer role"),
+        ("Accountant", "not a developer role"),
+        ("Java Full Stack Developer", "wrong stack"),
+        (".NET Developer", "wrong stack"),
+        ("PHP Laravel Developer", "wrong stack"),
+        ("Golang Backend Engineer", "wrong stack"),
+        ("Android Developer", "wrong stack"),
+        ("iOS Developer", "wrong stack"),
+        ("Salesforce Developer", "wrong stack"),
+        ("SAP ABAP Developer", "wrong stack"),
+        ("ServiceNow Developer", "wrong stack"),
+        ("WordPress Developer", "wrong stack"),
+        ("Perl Developer", "wrong stack"),
+    ],
+)
 def test_non_developer_and_wrong_stack_titles_are_rejected(title, reason):
     assert f.title_problem(title).startswith(reason)
 
@@ -278,24 +375,29 @@ def test_post_without_any_developer_role_is_rejected():
 
 
 def test_mainly_java_post_is_wrong_stack():
-    post = ("We are hiring developers! Must know Java, Spring Boot, J2EE, Java 17, microservices "
-            "in Java. Nice to have: JavaScript. Remote. jobs@acme.com")
+    post = (
+        "We are hiring developers! Must know Java, Spring Boot, J2EE, Java 17, microservices "
+        "in Java. Nice to have: JavaScript. Remote. jobs@acme.com"
+    )
     assert check(post).reason.startswith("wrong stack")
 
 
-@pytest.mark.parametrize("post, ok", [
-    ("Hiring React Developer, remote. jobs@acme.com", True),
-    ("Hiring React Developer, work from home. jobs@acme.com", True),
-    ("Hiring React Developer in Srinagar (onsite). jobs@acme.com", True),
-    ("Hiring React Developer, hybrid, Jammu & Kashmir. jobs@acme.com", True),
-    ("Hiring React Developer, onsite Chennai. jobs@acme.com", False),
-    ("Hiring React Developer, onsite Bangalore. jobs@acme.com", True),     # open to relocating
-    ("Hiring React Developer, hybrid in Pune. jobs@acme.com", False),
-    ("Hiring React Developer in Dubai, UAE. jobs@acme.com", False),
-    ("Hiring React Developer, USA (remote). jobs@acme.com", True),      # clearly remote: OK
-    ("Hiring React Developer, Mumbai. Not remote. jobs@acme.com", False),
-    ("Hiring React Developer. jobs@acme.com", True),                    # not stated: AI decides
-])
+@pytest.mark.parametrize(
+    "post, ok",
+    [
+        ("Hiring React Developer, remote. jobs@acme.com", True),
+        ("Hiring React Developer, work from home. jobs@acme.com", True),
+        ("Hiring React Developer in Srinagar (onsite). jobs@acme.com", True),
+        ("Hiring React Developer, hybrid, Jammu & Kashmir. jobs@acme.com", True),
+        ("Hiring React Developer, onsite Chennai. jobs@acme.com", False),
+        ("Hiring React Developer, onsite Bangalore. jobs@acme.com", True),  # open to relocating
+        ("Hiring React Developer, hybrid in Pune. jobs@acme.com", False),
+        ("Hiring React Developer in Dubai, UAE. jobs@acme.com", False),
+        ("Hiring React Developer, USA (remote). jobs@acme.com", True),  # clearly remote: OK
+        ("Hiring React Developer, Mumbai. Not remote. jobs@acme.com", False),
+        ("Hiring React Developer. jobs@acme.com", True),  # not stated: AI decides
+    ],
+)
 def test_location_rules(post, ok):
     assert check(post).passed is ok
 
@@ -308,8 +410,10 @@ def test_french_vue_is_not_vue_js():
 
 # ---------- LinkedIn "bold" Unicode text and hashtag titles ----------
 
-BOLD_INTERN = ("🚀 𝗪𝗲’𝗿𝗲 𝗛𝗶𝗿𝗶𝗻𝗴 – 𝗪𝗲𝗯 𝗗𝗲𝘃𝗲𝗹𝗼𝗽𝗲𝗿 𝗜𝗻𝘁𝗲𝗿𝗻 | 𝗣𝗮𝗶𝗱 𝗜𝗻𝘁𝗲𝗿𝗻𝘀𝗵𝗶𝗽\n"
-               "Skills: React.js, Next.js & Node.js. Remote. Apply: jobs@aamedia-hiring.com")
+BOLD_INTERN = (
+    "🚀 𝗪𝗲’𝗿𝗲 𝗛𝗶𝗿𝗶𝗻𝗴 – 𝗪𝗲𝗯 𝗗𝗲𝘃𝗲𝗹𝗼𝗽𝗲𝗿 𝗜𝗻𝘁𝗲𝗿𝗻 | 𝗣𝗮𝗶𝗱 𝗜𝗻𝘁𝗲𝗿𝗻𝘀𝗵𝗶𝗽\n"
+    "Skills: React.js, Next.js & Node.js. Remote. Apply: jobs@aamedia-hiring.com"
+)
 
 
 def test_bold_unicode_title_is_read_as_normal_text():
@@ -331,23 +435,30 @@ def test_title_in_a_hashtag_counts():
 
 # ---------- internships are kept ----------
 
-@pytest.mark.parametrize("post", [
-    "We are hiring a Web Developer Intern (React). Remote. Send CV to jobs@acme.io",
-    "Hiring: MERN Stack Trainee\nWork from home. Apply: hr@acme.io",
-    "Internship opportunity! Hiring interns. Skills: React, Node.js. Remote. Mail hr@acme.io",
-    "Hiring: Intern\nStack: Python, Django. Remote. Apply at jobs@acme.io",
-    "We're hiring Software Development Interns (React). Remote. Email careers@acme.io",
-])
+
+@pytest.mark.parametrize(
+    "post",
+    [
+        "We are hiring a Web Developer Intern (React). Remote. Send CV to jobs@acme.io",
+        "Hiring: MERN Stack Trainee\nWork from home. Apply: hr@acme.io",
+        "Internship opportunity! Hiring interns. Skills: React, Node.js. Remote. Mail hr@acme.io",
+        "Hiring: Intern\nStack: Python, Django. Remote. Apply at jobs@acme.io",
+        "We're hiring Software Development Interns (React). Remote. Email careers@acme.io",
+    ],
+)
 def test_developer_internships_pass(post):
     result = evaluate(post, allowed_locations=["remote", "work from home"])
     assert result.passed, result.reason
 
 
-@pytest.mark.parametrize("post, reason", [
-    ("Hiring: HR Intern. Remote. Mail hr@acme.io", "not a developer role"),
-    ("Hiring: Marketing Intern. Python is a plus. Remote. Mail hr@acme.io", "not a developer role"),
-    ("Hiring interns for our office. Remote. Mail hr@acme.io", "not a developer role"),
-])
+@pytest.mark.parametrize(
+    "post, reason",
+    [
+        ("Hiring: HR Intern. Remote. Mail hr@acme.io", "not a developer role"),
+        ("Hiring: Marketing Intern. Python is a plus. Remote. Mail hr@acme.io", "not a developer role"),
+        ("Hiring interns for our office. Remote. Mail hr@acme.io", "not a developer role"),
+    ],
+)
 def test_non_developer_internships_are_rejected(post, reason):
     result = evaluate(post, allowed_locations=["remote"])
     assert not result.passed and reason in result.reason
@@ -357,44 +468,83 @@ def test_ai_role_intern_alone_lets_the_post_decide():
     assert f.role_problem("Hiring! React and Node.js internship, remote.", role="Intern") is None
 
 
-@pytest.mark.parametrize("title, expected", [
-    ("Web Developer Intern", True), ("MERN Trainee", True), ("React Internship", True),
-    ("Frontend Developer", False), ("Internal Tools Developer", False),
-])
+@pytest.mark.parametrize(
+    "title, expected",
+    [
+        ("Web Developer Intern", True),
+        ("MERN Trainee", True),
+        ("React Internship", True),
+        ("Frontend Developer", False),
+        ("Internal Tools Developer", False),
+    ],
+)
 def test_is_internship(title, expected):
     assert f.is_internship(title) is expected
 
 
 # ---------- relocation: Bangalore / Hyderabad allowed, other cities still need "remote" ----------
 
-MY_PLACES = ["remote", "work from home", "wfh", "srinagar", "j&k", "bangalore", "bengaluru", "blr",
-             "hyderabad", "hyd", "secunderabad"]
+MY_PLACES = [
+    "remote",
+    "work from home",
+    "wfh",
+    "srinagar",
+    "j&k",
+    "bangalore",
+    "bengaluru",
+    "blr",
+    "hyderabad",
+    "hyd",
+    "secunderabad",
+]
 
 
 @pytest.mark.parametrize("place", ["Bangalore", "Bengaluru", "BLR", "Hyderabad", "Secunderabad"])
 def test_bangalore_and_hyderabad_onsite_pass(place):
-    r = evaluate(f"Hiring: React Developer\nOnsite, {place}. Send CV to jobs@acme.io", allowed_locations=MY_PLACES)
+    r = evaluate(
+        f"Hiring: React Developer\nOnsite, {place}. Send CV to jobs@acme.io", allowed_locations=MY_PLACES
+    )
     assert r.passed, r.reason
 
 
-@pytest.mark.parametrize("post, passed", [
-    ("Hiring: React Developer\nOnsite, Pune. Send CV to jobs@acme.io", False),
-    ("Hiring: React Developer\nPune or Remote. Send CV to jobs@acme.io", True),
-    ("Hiring: React Developer\nChennai (Hybrid). Send CV to jobs@acme.io", False),
-])
+@pytest.mark.parametrize(
+    "post, passed",
+    [
+        ("Hiring: React Developer\nOnsite, Pune. Send CV to jobs@acme.io", False),
+        ("Hiring: React Developer\nPune or Remote. Send CV to jobs@acme.io", True),
+        ("Hiring: React Developer\nChennai (Hybrid). Send CV to jobs@acme.io", False),
+    ],
+)
 def test_other_cities_still_need_remote(post, passed):
     assert evaluate(post, allowed_locations=MY_PLACES).passed is passed
 
 
 # ---------- AI titles: full-stack AI is a developer job, pure AI/ML is not ----------
 
-@pytest.mark.parametrize("title", ["AI Engineer (Full Stack + AI)", "AI Full Stack Developer Intern",
-                                   "Full Stack AI Engineer", "AI-First Full Stack Engineer"])
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "AI Engineer (Full Stack + AI)",
+        "AI Full Stack Developer Intern",
+        "Full Stack AI Engineer",
+        "AI-First Full Stack Engineer",
+    ],
+)
 def test_full_stack_ai_titles_are_developer_roles(title):
     assert f.title_problem(title) is None
 
 
-@pytest.mark.parametrize("title", ["AI Engineer", "AI/ML Engineer", "ML Engineer", "Data Scientist",
-                                   "Machine Learning Engineer (Full Stack)", "AI Developer"])
+@pytest.mark.parametrize(
+    "title",
+    [
+        "AI Engineer",
+        "AI/ML Engineer",
+        "ML Engineer",
+        "Data Scientist",
+        "Machine Learning Engineer (Full Stack)",
+        "AI Developer",
+    ],
+)
 def test_pure_ai_ml_titles_are_still_rejected(title):
     assert f.title_problem(title).startswith("not a developer role")

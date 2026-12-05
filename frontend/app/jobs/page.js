@@ -5,7 +5,18 @@ import JobTable from "@/components/JobTable";
 import Pagination from "@/components/Pagination";
 import { getJobs } from "@/lib/api";
 
-const TABS = ["", "new", "drafted", "needs_review", "approved", "sent", "replied", "interview", "rejected", "bounced"];
+const TABS = [
+  "",
+  "new",
+  "drafted",
+  "needs_review",
+  "approved",
+  "sent",
+  "replied",
+  "interview",
+  "rejected",
+  "bounced",
+];
 const LIMIT = 20;
 
 export default function JobsPage() {
@@ -20,9 +31,18 @@ export default function JobsPage() {
   useEffect(() => {
     let cancelled = false; // ignore old responses if the user clicks fast
     getJobs(tab, page, LIMIT)
-      .then((d) => { if (!cancelled) { setResult({ key, data: d }); setError(null); } })
-      .catch((e) => { if (!cancelled) setError(e.message); });
-    return () => { cancelled = true; };
+      .then((d) => {
+        if (!cancelled) {
+          setResult({ key, data: d });
+          setError(null);
+        }
+      })
+      .catch((e) => {
+        if (!cancelled) setError(e.message);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [tab, page, key]);
 
   const data = result?.data;
@@ -38,18 +58,25 @@ export default function JobsPage() {
       <h1 className="mb-4 text-2xl font-bold">Jobs</h1>
       <div className="mb-4 flex flex-wrap gap-2">
         {TABS.map((t) => (
-          <button key={t || "all"} onClick={() => chooseTab(t)}
-            className={`rounded-full px-3 py-1 text-sm ${tab === t ? "bg-blue-600 text-white" : "bg-white border"}`}>
+          <button
+            key={t || "all"}
+            onClick={() => chooseTab(t)}
+            className={`rounded-full px-3 py-1 text-sm ${tab === t ? "bg-blue-600 text-white" : "bg-white border"}`}
+          >
             {t ? t.replaceAll("_", " ") : "all"}
           </button>
         ))}
       </div>
       <ErrorBox error={error} onRetry={() => setReloadKey((k) => k + 1)} />
-      {loading && !data ? <Loading /> : data && (
-        <div className={loading ? "opacity-60" : ""}>
-          <JobTable jobs={data.items} />
-          <Pagination page={page} limit={LIMIT} total={data.total} onChange={setPage} />
-        </div>
+      {loading && !data ? (
+        <Loading />
+      ) : (
+        data && (
+          <div className={loading ? "opacity-60" : ""}>
+            <JobTable jobs={data.items} />
+            <Pagination page={page} limit={LIMIT} total={data.total} onChange={setPage} />
+          </div>
+        )
       )}
     </div>
   );

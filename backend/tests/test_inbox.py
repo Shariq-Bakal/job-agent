@@ -1,7 +1,8 @@
 """Reply tracking with a FAKE Gmail inbox (no network), plus the Replies page routes."""
+
 import imaplib
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
 
 import pytest
@@ -13,8 +14,8 @@ from app.routes import replies as replies_route
 from tests.fakes import PROFILE
 from tests.test_mailer import FakeSMTP, factory
 
-
 # ---------- a fake IMAP server ----------
+
 
 class FakeIMAP:
     def __init__(self, messages, login_error=False):
@@ -75,17 +76,28 @@ def setup(monkeypatch, session, engine):
                         raise reply
                     return reply
             raise AssertionError("unexpected prompt")
+
         monkeypatch.setattr(llm, "chat_json", chat_json)
 
     def sent(email_addr, msg_id, followup_id=None, days_ago=2):
-        job = Job(email=email_addr, email_domain=email_addr.split("@")[1], status=JobStatus.sent,
-                  role="React Developer")
+        job = Job(
+            email=email_addr,
+            email_domain=email_addr.split("@")[1],
+            status=JobStatus.sent,
+            role="React Developer",
+        )
         session.add(job)
         session.commit()
-        app = Application(job_id=job.id, email=email_addr, subject="Application", message_id=msg_id,
-                          follow_up_message_id=followup_id, status=ApplicationStatus.sent,
-                          sent_at=datetime.now(timezone.utc) - timedelta(days=days_ago),
-                          follow_up_on=datetime.now(timezone.utc) + timedelta(days=3))
+        app = Application(
+            job_id=job.id,
+            email=email_addr,
+            subject="Application",
+            message_id=msg_id,
+            follow_up_message_id=followup_id,
+            status=ApplicationStatus.sent,
+            sent_at=datetime.now(UTC) - timedelta(days=days_ago),
+            follow_up_on=datetime.now(UTC) + timedelta(days=3),
+        )
         session.add(app)
         session.commit()
         return app
@@ -98,20 +110,31 @@ def setup(monkeypatch, session, engine):
 
 
 INTERVIEW = {"label": "interview", "short_reason": "invites to a call"}
-ANSWER = {"subject": "Re: Application", "body": "Hi Asha,\nThank you! I'm happy to attend. "
-          "Please share a suitable time.\nTest Person\n+91 1234567890"}
+ANSWER = {
+    "subject": "Re: Application",
+    "body": "Hi Asha,\nThank you! I'm happy to attend. "
+    "Please share a suitable time.\nTest Person\n+91 1234567890",
+}
 
 
 # ---------- matching ----------
+
 
 def test_reply_matched_by_in_reply_to(setup, session, notifications):
     fake_llm, sent, check, _ = setup
     fake_llm({"You label replies": INTERVIEW, "short, polite answer": ANSWER})
     app = sent("hr@acme.com", "<orig-1@gmail.com>")
-    counts, imap = check(email("Asha <HR@acme.com>", "Re: Application", "Can we talk tomorrow?",
-                               "<r1@acme.com>", in_reply_to="<orig-1@gmail.com>"))
+    counts, imap = check(
+        email(
+            "Asha <HR@acme.com>",
+            "Re: Application",
+            "Can we talk tomorrow?",
+            "<r1@acme.com>",
+            in_reply_to="<orig-1@gmail.com>",
+        )
+    )
 
-    assert imap.readonly is True                     # never marks your mail as read
+    assert imap.readonly is True  # never marks your mail as read
     assert counts["new_replies"] == 1 and counts["labels"] == {"interview": 1}
     session.refresh(app)
     assert app.status == ApplicationStatus.interview and app.replied_at is not None
@@ -127,8 +150,15 @@ def test_reply_to_the_followup_matched_by_references(setup, session):
     fake_llm, sent, check, _ = setup
     fake_llm({"You label replies": {"label": "rejected"}})
     app = sent("hr@acme.com", "<orig-1@gmail.com>", followup_id="<fu-1@gmail.com>")
-    check(email("hr@acme.com", "Re: Application", "Sorry, the role is filled.", "<r2@acme.com>",
-                references="<orig-1@gmail.com> <fu-1@gmail.com>"))
+    check(
+        email(
+            "hr@acme.com",
+            "Re: Application",
+            "Sorry, the role is filled.",
+            "<r2@acme.com>",
+            references="<orig-1@gmail.com> <fu-1@gmail.com>",
+        )
+    )
     session.refresh(app)
     assert app.status == ApplicationStatus.rejected
 
@@ -137,20 +167,34 @@ def test_bounce_matched_by_quoted_message_id_without_ai(setup, session, notifica
     fake_llm, sent, check, calls = setup
     fake_llm({})
     app = sent("gone@acme.com", "<orig-9@gmail.com>")
-    check(email("Mail Delivery Subsystem <mailer-daemon@googlemail.com>", "Delivery Status Notification",
-                "Address not found.\nMessage-ID: <orig-9@gmail.com>", "<b1@google.com>"))
+    check(
+        email(
+            "Mail Delivery Subsystem <mailer-daemon@googlemail.com>",
+            "Delivery Status Notification",
+            "Address not found.\nMessage-ID: <orig-9@gmail.com>",
+            "<b1@google.com>",
+        )
+    )
     session.refresh(app)
     assert app.status == ApplicationStatus.bounced and app.bounced_at is not None
     assert app.replied_at is None
-    assert calls == [] and notifications == []      # no AI, no "recruiter replied" ping
+    assert calls == [] and notifications == []  # no AI, no "recruiter replied" ping
 
 
 def test_auto_reply_does_not_stop_the_followup(setup, session):
     fake_llm, sent, check, calls = setup
     fake_llm({})
     app = sent("hr@acme.com", "<orig-1@gmail.com>")
-    check(email("hr@acme.com", "Out of office", "I'm away until Monday.", "<a1@acme.com>",
-                in_reply_to="<orig-1@gmail.com>", Auto_Submitted="auto-replied"))
+    check(
+        email(
+            "hr@acme.com",
+            "Out of office",
+            "I'm away until Monday.",
+            "<a1@acme.com>",
+            in_reply_to="<orig-1@gmail.com>",
+            Auto_Submitted="auto-replied",
+        )
+    )
     session.refresh(app)
     assert app.status == ApplicationStatus.sent and app.replied_at is None
     assert session.exec(select(Reply)).one().label == "auto_reply" and calls == []
@@ -188,13 +232,20 @@ def test_a_reply_stops_the_followup(setup, session):
     fake_llm, sent, check, _ = setup
     fake_llm({"You label replies": {"label": "asks_question"}, "short, polite answer": ANSWER})
     app = sent("hr@acme.com", "<orig-1@gmail.com>", days_ago=10)
-    app.follow_up_on = datetime.now(timezone.utc) - timedelta(days=1)  # follow-up is due...
+    app.follow_up_on = datetime.now(UTC) - timedelta(days=1)  # follow-up is due...
     session.add(app)
     session.commit()
     assert followup.due_followups(session) != []
-    check(email("hr@acme.com", "Re: Application", "Share your CTC?", "<q1@acme.com>",
-                in_reply_to="<orig-1@gmail.com>"))
-    assert followup.due_followups(session) == []    # ...and the reply cancelled it
+    check(
+        email(
+            "hr@acme.com",
+            "Re: Application",
+            "Share your CTC?",
+            "<q1@acme.com>",
+            in_reply_to="<orig-1@gmail.com>",
+        )
+    )
+    assert followup.due_followups(session) == []  # ...and the reply cancelled it
 
 
 def test_ai_failure_labels_unknown_and_still_stops_followups(setup, session):
@@ -209,11 +260,22 @@ def test_ai_failure_labels_unknown_and_still_stops_followups(setup, session):
 
 def test_answer_with_made_up_number_is_flagged(setup, session):
     fake_llm, sent, check, _ = setup
-    fake_llm({"You label replies": {"label": "asks_question"},
-              "short, polite answer": dict(ANSWER, body=ANSWER["body"] + "\nMy notice period is 30 days.")})
+    fake_llm(
+        {
+            "You label replies": {"label": "asks_question"},
+            "short, polite answer": dict(ANSWER, body=ANSWER["body"] + "\nMy notice period is 30 days."),
+        }
+    )
     sent("hr@acme.com", "<orig-1@gmail.com>")
-    check(email("hr@acme.com", "Re: Application", "Notice period?", "<q2@acme.com>",
-                in_reply_to="<orig-1@gmail.com>"))
+    check(
+        email(
+            "hr@acme.com",
+            "Re: Application",
+            "Notice period?",
+            "<q2@acme.com>",
+            in_reply_to="<orig-1@gmail.com>",
+        )
+    )
     problems = json.loads(session.exec(select(Reply)).one().draft_problems)
     assert any("30" in p for p in problems)
 
@@ -229,19 +291,28 @@ def test_login_error_and_missing_config(setup, monkeypatch):
 
 
 def test_quoted_older_message_is_cut_from_the_body():
-    msg = email("a@b.com", "Re: x", "Sounds good.\n\nOn Mon, 1 Dec 2026, Me wrote:\n> old text",
-                "<q@b.com>")
+    msg = email("a@b.com", "Re: x", "Sounds good.\n\nOn Mon, 1 Dec 2026, Me wrote:\n> old text", "<q@b.com>")
     assert inbox.body_text(msg) == "Sounds good."
 
 
 # ---------- Replies page routes ----------
 
+
 def make_reply(session, sent):
     app = sent("hr@acme.com", "<orig-1@gmail.com>")
-    reply = Reply(application_id=app.id, message_id="<r1@acme.com>", references="<orig-1@gmail.com>",
-                  from_email="hr@acme.com", subject="Re: Application", body="Can we talk?",
-                  label="interview", draft_subject="Re: Application", draft_body=ANSWER["body"],
-                  draft_problems="[]", draft_status="draft")
+    reply = Reply(
+        application_id=app.id,
+        message_id="<r1@acme.com>",
+        references="<orig-1@gmail.com>",
+        from_email="hr@acme.com",
+        subject="Re: Application",
+        body="Can we talk?",
+        label="interview",
+        draft_subject="Re: Application",
+        draft_body=ANSWER["body"],
+        draft_problems="[]",
+        draft_status="draft",
+    )
     session.add(reply)
     session.commit()
     return reply
@@ -254,8 +325,9 @@ def test_replies_list_edit_and_dry_run_send(setup, client, session, capsys):
     assert r.status_code == 200 and r.json()["total"] == 1
     assert r.json()["items"][0]["role"] == "React Developer"
 
-    r = client.put(f"/replies/{reply.id}", json={"subject": "Re: Application",
-                                                 "body": "Thanks! I can join in 45 days."})
+    r = client.put(
+        f"/replies/{reply.id}", json={"subject": "Re: Application", "body": "Thanks! I can join in 45 days."}
+    )
     assert r.status_code == 200 and any("45" in p for p in r.json()["problems"])
 
     r = client.post(f"/replies/{reply.id}/send")
@@ -277,20 +349,24 @@ def test_real_send_answer_is_threaded(setup, client, session, monkeypatch):
     assert client.post(f"/replies/{reply.id}/send").status_code == 409  # never twice
 
 
-
 def test_rate_limited_reply_is_retried_next_run(setup, session):
     fake_llm, sent, check, _ = setup
     app = sent("hr@acme.com", "<orig-1@gmail.com>")
-    msg = email("hr@acme.com", "Re: Application", "Call tomorrow?", "<r1@acme.com>",
-                in_reply_to="<orig-1@gmail.com>")
-    fake_llm({"You label replies": INTERVIEW,
-              "short, polite answer": llm.LLMRateLimitError("Groq rate limit (429)")})
+    msg = email(
+        "hr@acme.com", "Re: Application", "Call tomorrow?", "<r1@acme.com>", in_reply_to="<orig-1@gmail.com>"
+    )
+    fake_llm(
+        {
+            "You label replies": INTERVIEW,
+            "short, polite answer": llm.LLMRateLimitError("Groq rate limit (429)"),
+        }
+    )
     counts, _ = check(msg)
     assert "429" in counts["rate_limited"] and counts["new_replies"] == 0
     session.refresh(app)
-    assert app.status == ApplicationStatus.sent                # nothing half-saved
+    assert app.status == ApplicationStatus.sent  # nothing half-saved
     assert session.exec(select(Reply)).all() == []
 
     fake_llm({"You label replies": INTERVIEW, "short, polite answer": ANSWER})
-    counts, _ = check(msg)                                     # next run: processed normally
+    counts, _ = check(msg)  # next run: processed normally
     assert counts["new_replies"] == 1

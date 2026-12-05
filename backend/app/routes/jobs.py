@@ -13,6 +13,7 @@ router = APIRouter(prefix="/jobs", tags=["jobs"])
 
 # ---------- helpers ----------
 
+
 def get_job_or_404(session: Session, job_id: int) -> Job:
     job = session.get(Job, job_id)
     if job is None:
@@ -25,6 +26,7 @@ def email_conflict(email: str) -> HTTPException:
 
 
 # ---------- routes ----------
+
 
 @router.get("", response_model=JobList)
 def list_jobs(
@@ -41,9 +43,7 @@ def list_jobs(
 
     total = session.exec(count_query).one()
     items = session.exec(
-        query.order_by(Job.created_at.desc(), Job.id.desc())
-        .offset((page - 1) * limit)
-        .limit(limit)
+        query.order_by(Job.created_at.desc(), Job.id.desc()).offset((page - 1) * limit).limit(limit)
     ).all()
     return JobList(items=items, total=total, page=page, limit=limit)
 
@@ -53,7 +53,9 @@ def get_job(job_id: int, session: Session = Depends(get_session)):
     job = get_job_or_404(session, job_id)
     raw_post = session.get(RawPost, job.raw_post_id) if job.raw_post_id else None
     drafts = session.exec(
-        select(EmailDraft).where(EmailDraft.job_id == job.id).order_by(EmailDraft.version, EmailDraft.id.desc())
+        select(EmailDraft)
+        .where(EmailDraft.job_id == job.id)
+        .order_by(EmailDraft.version, EmailDraft.id.desc())
     ).all()
     return JobDetail(job=job, raw_post=raw_post, drafts=drafts)
 

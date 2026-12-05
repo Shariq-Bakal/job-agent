@@ -1,4 +1,5 @@
 """Scraper tests. No real browser: Playwright's page is a fake object."""
+
 from unittest.mock import MagicMock
 
 import pytest
@@ -7,15 +8,28 @@ from sqlmodel import select
 from app import scraper
 from app.models import Job, JobStatus, RawPost
 
-GOOD = {"author": "Asha", "headline": "HR at Acme", "post_url": "https://linkedin.com/x",
-        "text": "We are hiring a React developer (1-3 years). Send your CV to HR@Acme.com"}
-SEEKER = {"author": "Bob", "headline": "", "post_url": "",
-          "text": "I'm looking for new opportunities as a MERN developer, mail bob@gmail.com"}
-NO_EMAIL = {"author": "Cy", "headline": "", "post_url": "",
-            "text": "We are hiring React developers, DM me for details please thanks"}
+GOOD = {
+    "author": "Asha",
+    "headline": "HR at Acme",
+    "post_url": "https://linkedin.com/x",
+    "text": "We are hiring a React developer (1-3 years). Send your CV to HR@Acme.com",
+}
+SEEKER = {
+    "author": "Bob",
+    "headline": "",
+    "post_url": "",
+    "text": "I'm looking for new opportunities as a MERN developer, mail bob@gmail.com",
+}
+NO_EMAIL = {
+    "author": "Cy",
+    "headline": "",
+    "post_url": "",
+    "text": "We are hiring React developers, DM me for details please thanks",
+}
 
 
 # ---------- save_posts ----------
+
 
 def test_save_posts_creates_new_and_rejected_jobs(session):
     counts = scraper.save_posts(session, [GOOD, SEEKER, NO_EMAIL])
@@ -59,23 +73,30 @@ def test_ten_in_headline_is_rejected(session):
 
 # ---------- helpers ----------
 
+
 def test_search_url_has_24h_and_newest_first():
     url = scraper.build_search_url("react hiring")
     assert "keywords=react%20hiring" in url
     assert "past-24h" in url and "date_posted" in url
 
 
-@pytest.mark.parametrize("url, out", [
-    ("https://www.linkedin.com/login?x", True), ("https://www.linkedin.com/checkpoint/challenge", True),
-    ("https://www.linkedin.com/authwall", True), ("https://www.linkedin.com/feed/", False),
-    ("https://www.linkedin.com/", True),  # guest homepage
-    ("https://www.linkedin.com/search/results/content/?keywords=x", False),
-])
+@pytest.mark.parametrize(
+    "url, out",
+    [
+        ("https://www.linkedin.com/login?x", True),
+        ("https://www.linkedin.com/checkpoint/challenge", True),
+        ("https://www.linkedin.com/authwall", True),
+        ("https://www.linkedin.com/feed/", False),
+        ("https://www.linkedin.com/", True),  # guest homepage
+        ("https://www.linkedin.com/search/results/content/?keywords=x", False),
+    ],
+)
 def test_is_logged_out(url, out):
     assert scraper.is_logged_out(url) is out
 
 
 # ---------- scrape_search with a fake page ----------
+
 
 class FakeClock:
     def __init__(self):
@@ -106,8 +127,9 @@ def fake_page(batches, url="https://www.linkedin.com/search/results/content/"):
 def test_scrape_search_collects_unique_posts_and_stops_when_idle():
     clock = FakeClock()
     page = fake_page([[GOOD], [GOOD, SEEKER], [SEEKER]])
-    posts = scraper.scrape_search(page, "react hiring", max_seconds=600, idle_seconds=30,
-                                  sleep=clock.sleep, clock=clock)
+    posts = scraper.scrape_search(
+        page, "react hiring", max_seconds=600, idle_seconds=30, sleep=clock.sleep, clock=clock
+    )
     assert [p["author"] for p in posts] == ["Asha", "Bob"]
     assert clock.t < 600  # stopped because nothing new for 30 s, not by the max time
     page.goto.assert_called_once()
@@ -121,6 +143,7 @@ def test_scrape_search_stops_on_logout():
 
 
 # ---------- run_scrape + routes, with Playwright mocked ----------
+
 
 def mock_playwright(monkeypatch, page):
     context = MagicMock(pages=[page])
@@ -191,11 +214,15 @@ def test_save_posts_lookups_do_not_grow_with_batch_size(session, engine):
     def record(conn, cursor, statement, *args):
         if statement.lstrip().upper().startswith("SELECT"):
             selects.append(statement)
+
     event.listen(engine, "before_cursor_execute", record)
 
     def posts(n, tag):
-        return [dict(GOOD, text=f"{tag} {i}: we are hiring React devs 1-2 years, mail hr{tag}{i}@x{i}.com")
-                for i in range(n)]
+        return [
+            dict(GOOD, text=f"{tag} {i}: we are hiring React devs 1-2 years, mail hr{tag}{i}@x{i}.com")
+            for i in range(n)
+        ]
+
     scraper.save_posts(session, posts(5, "a"))
     small = len(selects)
     selects.clear()
@@ -205,6 +232,7 @@ def test_save_posts_lookups_do_not_grow_with_batch_size(session, engine):
 
 
 # ---------- browser modes + --check-login (Playwright mocked) ----------
+
 
 def fake_pw():
     pw = MagicMock()
@@ -259,16 +287,18 @@ def test_playwright_chrome_not_found_error_is_translated():
     assert "BROWSER_MODE=chromium" in scraper._friendly_error(exc)
 
 
-@pytest.mark.parametrize("url, expected, text", [
-    ("https://www.linkedin.com/feed/", True, "Logged in"),
-    ("https://www.linkedin.com/uas/login?session_redirect=feed", False, "Not logged in"),
-])
+@pytest.mark.parametrize(
+    "url, expected, text",
+    [
+        ("https://www.linkedin.com/feed/", True, "Logged in"),
+        ("https://www.linkedin.com/uas/login?session_redirect=feed", False, "Not logged in"),
+    ],
+)
 def test_check_login_reports_and_scrapes_nothing(monkeypatch, capsys, url, expected, text):
     page = MagicMock(url=url)
     context = mock_playwright(monkeypatch, page)
     assert scraper.check_login(sleep=lambda s: None) is expected
     assert text in capsys.readouterr().out
-    page.goto.assert_called_once_with(scraper.LINKEDIN_FEED, wait_until="domcontentloaded",
-                                      timeout=30000)
+    page.goto.assert_called_once_with(scraper.LINKEDIN_FEED, wait_until="domcontentloaded", timeout=30000)
     page.evaluate.assert_not_called()  # no scrolling / extracting
     context.close.assert_called_once()

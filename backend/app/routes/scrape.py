@@ -1,4 +1,5 @@
 from fastapi import APIRouter, BackgroundTasks, HTTPException, status
+
 from app import scraper
 from app.config import settings
 from app.schemas import ScrapeRequest

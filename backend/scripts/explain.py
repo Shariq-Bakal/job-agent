@@ -2,12 +2,13 @@
 
     .venv/bin/python -m scripts.explain
 "SCAN" = reads the whole table; "USE TEMP B-TREE" = sorts in memory; "SEARCH ... USING INDEX" = fast."""
+
 import sqlite3
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 PERF_DB = Path(__file__).resolve().parent.parent / "data" / "perf.db"
-NOW = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+NOW = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
 
 QUERIES = {
     "jobs list": "SELECT * FROM job ORDER BY created_at DESC, id DESC LIMIT 20 OFFSET 0",
@@ -18,8 +19,8 @@ QUERIES = {
     "stats group by": "SELECT status, count(*) FROM job GROUP BY status",
     "followups count": f"SELECT count(*) FROM application WHERE status IN ('sent','dry_run') AND follow_up_on <= '{NOW}'",
     "followups list": f"SELECT application.*, job.role, job.company FROM application JOIN job ON job.id = application.job_id "
-                      f"WHERE application.status IN ('sent','dry_run') AND application.follow_up_on <= '{NOW}' "
-                      f"ORDER BY application.sent_at DESC, application.id DESC LIMIT 20",
+    f"WHERE application.status IN ('sent','dry_run') AND application.follow_up_on <= '{NOW}' "
+    f"ORDER BY application.sent_at DESC, application.id DESC LIMIT 20",
     "sent today": f"SELECT count(*) FROM application WHERE sent_at >= '{NOW[:10]}' AND status IN ('sent','dry_run')",
 }
 

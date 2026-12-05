@@ -10,6 +10,7 @@
   status does not change, the daily limit is not touched.
 Needs GMAIL_ADDRESS and GMAIL_APP_PASSWORD in backend/.env.
 """
+
 import argparse
 import smtplib
 import sys
@@ -43,8 +44,9 @@ def pick_draft(session: Session, job_id: int | None) -> EmailDraft:
     if job_id is not None:
         query = query.where(EmailDraft.job_id == job_id)
     # the best score first, then the newest
-    draft = session.exec(query.order_by(EmailDraft.reviewer_score.desc(),
-                                        EmailDraft.created_at.desc())).first()
+    draft = session.exec(
+        query.order_by(EmailDraft.reviewer_score.desc(), EmailDraft.created_at.desc())
+    ).first()
     if draft is None:
         raise TestEmailError(f"No V2 draft{f' for job {job_id}' if job_id else ''} yet: draft a job first")
     return draft
@@ -67,12 +69,15 @@ def send_test(to: str, job_id: int | None = None, confirm=input, smtp_factory=sm
         draft = pick_draft(session, job_id)
         job = session.get(Job, draft.job_id)
         subject = f"[TEST] {draft.subject}"
-        msg = mailer.build_message(to, subject, draft.body, settings.resume_file,
-                                   settings.GMAIL_ADDRESS, mailer._sender_name())
+        msg = mailer.build_message(
+            to, subject, draft.body, settings.resume_file, settings.GMAIL_ADDRESS, mailer._sender_name()
+        )
     print(f"Job #{job.id}: {job.role} | {job.company}  (score {draft.reviewer_score})")
     print(f"From: {msg['From']}\nTo: {to}\nSubject: {subject}\n\n{draft.body}\n")
     print(f"Attachment: {settings.resume_file.name} ({settings.resume_file.stat().st_size // 1024} KB, PDF)")
-    print(f"(The recruiter {job.email} is NOT emailed. DRY_RUN={settings.DRY_RUN} is ignored for this one email.)")
+    print(
+        f"(The recruiter {job.email} is NOT emailed. DRY_RUN={settings.DRY_RUN} is ignored for this one email.)"
+    )
     if confirm(f"\nSend this ONE real email to {to}? [y/N] ").strip().lower() not in ("y", "yes"):
         return "cancelled"
     sender = mailer.Mailer(settings.GMAIL_ADDRESS, settings.GMAIL_APP_PASSWORD, smtp_factory)
@@ -81,7 +86,9 @@ def send_test(to: str, job_id: int | None = None, confirm=input, smtp_factory=sm
     finally:
         sender.close()
     if result != "sent":
-        raise TestEmailError(f"Not sent ({result}): {mailer.status.stopped_reason or mailer.status.errors[-1:]}")
+        raise TestEmailError(
+            f"Not sent ({result}): {mailer.status.stopped_reason or mailer.status.errors[-1:]}"
+        )
     return "sent"
 
 

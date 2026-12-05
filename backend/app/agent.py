@@ -8,6 +8,7 @@ The reviewer is ALWAYS a different model from the one that wrote the draft.
 To save tokens, the models get only the profile facts relevant to the post
 (profile_for) and a trimmed post (trim_post); code_checks still use the full profile.
 """
+
 import json
 import logging
 import re
@@ -16,12 +17,11 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 
 from pydantic import BaseModel, Field, ValidationError, field_validator
-from sqlmodel import Session, delete, select
+from sqlmodel import Session, delete
 
 from app import llm
 from app.config import settings
-from app.filters import (NOT_REMOTE_RE, detect_technologies, is_internship, non_developer_word,
-                         normalize_text)
+from app.filters import NOT_REMOTE_RE, detect_technologies, is_internship, non_developer_word, normalize_text
 from app.models import EmailDraft, Job, JobStatus, RawPost
 from app.old_sent import emailed_by_old_script
 
@@ -113,7 +113,7 @@ class Draft(BaseModel):
 
 class Review(BaseModel):
     score: int = Field(ge=1, le=10)
-    job_fits_candidate: bool = False   # layer 3: missing = False = never auto-sent
+    job_fits_candidate: bool = False  # layer 3: missing = False = never auto-sent
     issues: list[str] = []
     made_up_claims: list[str] = []
     improved_subject: str = Field(min_length=3, max_length=200)
@@ -148,7 +148,8 @@ def wrap_post(text: str) -> str:
 
 
 # Short prompts on purpose: every word here is paid for on every email.
-CLASSIFY_PROMPT = """Extract job details from a LinkedIn post and check if it fits the CANDIDATE. JSON only:
+CLASSIFY_PROMPT = (
+    """Extract job details from a LinkedIn post and check if it fits the CANDIDATE. JSON only:
 {"is_real_job_post":bool,"is_recruiter_or_company":bool,"role":str|null,"company":str|null,\
 "min_years":int|null,"location":str|null,"technologies":[str],"short_reason":str,
 "is_software_dev_role":bool,"matches_my_stack":bool,"location_ok":bool,"reason":str}
@@ -158,9 +159,12 @@ count as developer jobs; pure AI/ML, ML engineer and data science roles do not.
 matches_my_stack: the MAIN required skills are in the candidate's stack (not mainly Java/.NET/PHP/Go/mobile...).
 location_ok: remote/WFH, or onsite/hybrid in one of the CANDIDATE locations, or not stated.
 reason: one short sentence. Use null when unknown; never guess.
-""" + UNTRUSTED_NOTE
+"""
+    + UNTRUSTED_NOTE
+)
 
-WRITE_PROMPT = """Write a short job application email for the candidate in PROFILE.
+WRITE_PROMPT = (
+    """Write a short job application email for the candidate in PROFILE.
 - Only facts from PROFILE. Never invent numbers, tools or results.
 - Body under 90 words, in this order: greeting; one line naming the role and saying
   "2+ years of experience"; the PROFILE.link sentence word for word (if given); exactly 3 "- "
@@ -175,7 +179,9 @@ WRITE_PROMPT = """Write a short job application email for the candidate in PROFI
 - If JOB has "internship":true, be honest: the candidate already has 2+ years of experience
   and applies because they want to join and grow with the team. Never claim to be a student or fresher.
 JSON only: {"subject":str,"body":str}
-""" + UNTRUSTED_NOTE
+"""
+    + UNTRUSTED_NOTE
+)
 
 REVIEW_PROMPT = """Strictly review this job application email against JOB and PROFILE:
 mentions their post and role; under 90 words; says "2+ years of experience"; uses PROFILE.link
@@ -198,10 +204,19 @@ Your improved version still failed these automatic checks. Fix ALL of them:
 
 # ---------- fewer tokens: only what the model needs ----------
 
-CLASSIFY_POST_CHARS = 1500   # was 4000
-WRITE_POST_CHARS = 1000      # was 3000
-CONTACT_KEYS = ("name", "title", "phone", "linkedin", "github", "location", "years_experience",
-                "notice_period", "currently_employed")
+CLASSIFY_POST_CHARS = 1500  # was 4000
+WRITE_POST_CHARS = 1000  # was 3000
+CONTACT_KEYS = (
+    "name",
+    "title",
+    "phone",
+    "linkedin",
+    "github",
+    "location",
+    "years_experience",
+    "notice_period",
+    "currently_employed",
+)
 
 
 def trim_post(text: str, limit: int) -> str:
@@ -211,8 +226,23 @@ def trim_post(text: str, limit: int) -> str:
 
 
 # Words too general to say which fact fits ("Full Stack", "REST APIs" -> only "rest" counts).
-GENERIC_TECH_WORDS = {"full", "stack", "front", "back", "end", "web", "api", "apis", "developer",
-                      "development", "software", "framework", "frameworks", "and", "the"}
+GENERIC_TECH_WORDS = {
+    "full",
+    "stack",
+    "front",
+    "back",
+    "end",
+    "web",
+    "api",
+    "apis",
+    "developer",
+    "development",
+    "software",
+    "framework",
+    "frameworks",
+    "and",
+    "the",
+}
 
 
 def _needles(job: Job, post_text: str) -> set[str]:
@@ -240,8 +270,12 @@ def _tech_needles(tech: str) -> set[str]:
     t = tech.lower().strip()
     if t:
         words = t.split()
-        for cand in (t, t.replace(".js", "").replace("js", ""), re.sub(r"[\s.]*\d+(?:\.\d+)*$", "", t),
-                     re.sub(r"\d+$", "", words[0]) if words else ""):
+        for cand in (
+            t,
+            t.replace(".js", "").replace("js", ""),
+            re.sub(r"[\s.]*\d+(?:\.\d+)*$", "", t),
+            re.sub(r"\d+$", "", words[0]) if words else "",
+        ):
             cand = cand.strip()
             if len(cand) >= 3 and cand not in GENERIC_TECH_WORDS:
                 needles.add(cand)
@@ -252,7 +286,7 @@ MERN_RE = re.compile(r"\bmern\b", re.IGNORECASE)
 
 
 def _hits(needles: set[str], text: str) -> int:
-    if MERN_RE.search(text):   # "MERN" means all four
+    if MERN_RE.search(text):  # "MERN" means all four
         text += " MongoDB Express React Node"
     return sum(1 for n in needles if re.search(rf"(?<!\w){re.escape(n)}", text, re.IGNORECASE))
 
@@ -264,7 +298,9 @@ def _tech_hits(techs: list[set[str]], text: str) -> int:
 
 
 def _first_position(needles: set[str], text: str) -> int:
-    spots = [m.start() for n in needles for m in [re.search(rf"(?<!\w){re.escape(n)}", text, re.IGNORECASE)] if m]
+    spots = [
+        m.start() for n in needles for m in [re.search(rf"(?<!\w){re.escape(n)}", text, re.IGNORECASE)] if m
+    ]
     return min(spots) if spots else len(text) + 1
 
 
@@ -289,15 +325,29 @@ def ranked_facts(profile: dict, techs: list[set[str]], limit: int = 3) -> list[d
         parts = [x.strip() for x in str(p.get("name", "")).split(" - ") if x.strip()]
         name = min(parts, key=len) if parts else "project"
         for fact in p.get("facts", []):
-            items.append({"name": name, "kind": "project", "stack": p.get("stack", ""),
-                          "from": f"{name} project ({p.get('stack', '')})".replace(" ()", ""),
-                          "fact": fact, "score": 2 * _tech_hits(techs, fact) + min(1, _tech_hits(techs, p.get("stack", "")))})
+            items.append(
+                {
+                    "name": name,
+                    "kind": "project",
+                    "stack": p.get("stack", ""),
+                    "from": f"{name} project ({p.get('stack', '')})".replace(" ()", ""),
+                    "fact": fact,
+                    "score": 2 * _tech_hits(techs, fact) + min(1, _tech_hits(techs, p.get("stack", ""))),
+                }
+            )
     for e in profile.get("experience") or []:
         name = e.get("company") or e.get("role") or "job"
         for fact in e.get("facts", []):
-            items.append({"name": name, "kind": "job", "stack": "",
-                          "from": f"{e.get('role', '')} at {name}".strip(),
-                          "fact": fact, "score": 2 * _tech_hits(techs, fact) + min(1, _tech_hits(techs, e.get("role", "")))})
+            items.append(
+                {
+                    "name": name,
+                    "kind": "job",
+                    "stack": "",
+                    "from": f"{e.get('role', '')} at {name}".strip(),
+                    "fact": fact,
+                    "score": 2 * _tech_hits(techs, fact) + min(1, _tech_hits(techs, e.get("role", ""))),
+                }
+            )
     for order, item in enumerate(items):
         item["order"] = order
     chosen, taken, pool = [], {}, list(items)
@@ -307,8 +357,10 @@ def ranked_facts(profile: dict, techs: list[set[str]], limit: int = 3) -> list[d
         if taken.get(best["name"], 0) < 2:
             chosen.append(best)
             taken[best["name"]] = taken.get(best["name"], 0) + 1
-    return [{"n": i, **{k: it[k] for k in ("from", "fact", "name", "kind", "stack")}}
-            for i, it in enumerate(chosen, 1)]
+    return [
+        {"n": i, **{k: it[k] for k in ("from", "fact", "name", "kind", "stack")}}
+        for i, it in enumerate(chosen, 1)
+    ]
 
 
 def _and(items: list[str]) -> str:
@@ -330,8 +382,11 @@ def link_sentence(facts: list[dict], post_techs: list[str]) -> str | None:
         if matched:
             # in the order the fact says them: "MERN and Express.js", not "Express.js and MERN"
             matched.sort(key=lambda tech: _first_position(_tech_needles(tech), fact["fact"]))
-            where = (f"which is the work I did at {fact['name']}" if fact["kind"] == "job"
-                     else f"which I used to build {fact['name']}")
+            where = (
+                f"which is the work I did at {fact['name']}"
+                if fact["kind"] == "job"
+                else f"which I used to build {fact['name']}"
+            )
             return f"Your post mentions {_and(matched[:2])}, {where}."
     return None
 
@@ -363,16 +418,21 @@ def _candidate_line() -> str:
     """Stack and locations from settings: "locations=remote/WFH, or onsite/hybrid in
     srinagar, jammu, ..., bangalore, hyderabad (India)". Changing ALLOWED_LOCATIONS in .env
     changes what the AI accepts too."""
-    places = [p.upper() if len(p) <= 3 else p.title()            # "J&K", "BLR", "Srinagar"
-              for p in settings.allowed_locations if p not in REMOTE_WORDS]
+    places = [
+        p.upper() if len(p) <= 3 else p.title()  # "J&K", "BLR", "Srinagar"
+        for p in settings.allowed_locations
+        if p not in REMOTE_WORDS
+    ]
     where = f"remote/WFH, or onsite/hybrid in {', '.join(places)} (India)" if places else "remote/WFH"
     return f"CANDIDATE: stack={settings.MY_STACK}; locations={where}\n"
 
 
 # ---------- relocation (Bangalore / Hyderabad) ----------
 
-RELOCATION_CITIES = {"Bangalore": ("bangalore", "bengaluru", "blr"),
-                     "Hyderabad": ("hyderabad", "hyd", "secunderabad")}
+RELOCATION_CITIES = {
+    "Bangalore": ("bangalore", "bengaluru", "blr"),
+    "Hyderabad": ("hyderabad", "hyd", "secunderabad"),
+}
 REMOTE_RE = re.compile(r"\b(?:remote|work from home|wfh)\b", re.IGNORECASE)
 
 
@@ -381,9 +441,12 @@ def relocation_cities(job: Job, post_text: str = "") -> list[str]:
     Uses the AI's location if it has one ("Bengaluru (Hybrid)"), else the post."""
     text = normalize_text(job.location or post_text or "")
     if REMOTE_RE.search(NOT_REMOTE_RE.sub(" ", text)):
-        return []                    # remote (or remote option): no relocation talk
-    return [city for city, words in RELOCATION_CITIES.items()
-            if any(re.search(rf"\b{re.escape(w)}\b", text, re.IGNORECASE) for w in words)]
+        return []  # remote (or remote option): no relocation talk
+    return [
+        city
+        for city, words in RELOCATION_CITIES.items()
+        if any(re.search(rf"\b{re.escape(w)}\b", text, re.IGNORECASE) for w in words)
+    ]
 
 
 def relocation_line(cities: list[str]) -> str:
@@ -400,7 +463,9 @@ def classify_post(post_text: str) -> Classification:
 
 LEGAL_SUFFIX_RE = re.compile(
     r"[\s,]*\b(?:pvt\.?|private)\s*(?:ltd\.?|limited)(?!\w)|[\s,]*\b(?:ltd|llp|llc|inc|limited|"
-    r"corp(?:oration)?)\b\.?", re.IGNORECASE)
+    r"corp(?:oration)?)\b\.?",
+    re.IGNORECASE,
+)
 DOMAIN_SUFFIX_RE = re.compile(r"(?<=\w)\.(?:com|in|io|co|ai|org|net|tech)\b(?!/|\.)", re.IGNORECASE)
 
 
@@ -409,7 +474,7 @@ def clean_company(name: str | None) -> str | None:
     'Nexhopeithub.com' -> 'Nexhopeithub'."""
     if not name:
         return name
-    clean = re.sub(r"\s*\([^)]*\)", "", name)        # "(Industrial Outlook)"
+    clean = re.sub(r"\s*\([^)]*\)", "", name)  # "(Industrial Outlook)"
     clean = LEGAL_SUFFIX_RE.sub("", clean)
     clean = DOMAIN_SUFFIX_RE.sub("", clean)
     clean = " ".join(clean.split()).strip(" ,.-")
@@ -417,15 +482,22 @@ def clean_company(name: str | None) -> str | None:
 
 
 AVAILABLE_LINE = "Available to join immediately."
-REQUIRED_PHRASES = {"2+ years of experience": re.compile(r"\b2\+\s*years of experience\b", re.IGNORECASE),
-                    AVAILABLE_LINE: re.compile(r"available to join immediately", re.IGNORECASE)}
+REQUIRED_PHRASES = {
+    "2+ years of experience": re.compile(r"\b2\+\s*years of experience\b", re.IGNORECASE),
+    AVAILABLE_LINE: re.compile(r"available to join immediately", re.IGNORECASE),
+}
 
 
 GROW_LINE = "I am applying because I want to join and grow with your team."
 
 
-def polish(subject: str, body: str, company: str | None, internship: bool = False,
-           relocate_to: list[str] | None = None) -> tuple[str, str]:
+def polish(
+    subject: str,
+    body: str,
+    company: str | None,
+    internship: bool = False,
+    relocate_to: list[str] | None = None,
+) -> tuple[str, str]:
     """Small fixes in code, after the AI (cheaper and surer than another AI round):
     - the company name without ".com" / "Pvt Ltd" noise
     - "Available to join immediately." added before "Resume attached." if it is missing
@@ -438,47 +510,59 @@ def polish(subject: str, body: str, company: str | None, internship: bool = Fals
             subject, body = subject.replace(raw, clean), body.replace(raw, clean)
     subject = LEGAL_SUFFIX_RE.sub("", subject)
     # "at Foo Pvt. Ltd. as" -> "at Foo as", but "at Foo Pvt Ltd." keeps the sentence's full stop
-    body = re.sub(r"(?<=[A-Za-z])[ ,]+(?:Pvt\.?|Private)\s*(?:Ltd|Limited)(?:\.(?=[ \t]*[a-z,]))?(?!\w)", "", body)
+    body = re.sub(
+        r"(?<=[A-Za-z])[ ,]+(?:Pvt\.?|Private)\s*(?:Ltd|Limited)(?:\.(?=[ \t]*[a-z,]))?(?!\w)", "", body
+    )
     if internship and not re.search(r"grow with", body, re.IGNORECASE):
         years = re.search(r"^.*2\+\s*years of experience.*$", body, re.IGNORECASE | re.MULTILINE)
         if years:
-            body = body[:years.end()] + " " + GROW_LINE + body[years.end():]
+            body = body[: years.end()] + " " + GROW_LINE + body[years.end() :]
     if not REQUIRED_PHRASES[AVAILABLE_LINE].search(body):
         match = re.search(r"^.*resume attached.*$", body, re.IGNORECASE | re.MULTILINE)
         if match:
-            body = body[:match.start()] + AVAILABLE_LINE + "\n" + body[match.start():]
+            body = body[: match.start()] + AVAILABLE_LINE + "\n" + body[match.start() :]
     if relocate_to and not re.search(r"relocat", body, re.IGNORECASE):
         match = re.search(r"^.*available to join immediately.*$", body, re.IGNORECASE | re.MULTILINE)
         if match:
-            body = body[:match.start()] + relocation_line(relocate_to) + "\n" + body[match.start():]
+            body = body[: match.start()] + relocation_line(relocate_to) + "\n" + body[match.start() :]
     return subject, body
 
 
 def _job_summary(job: Job) -> dict:
-    data = {"recipient_name": job.author_name, "role": job.role, "company": clean_company(job.company),
-            "technologies": job.technology, "location": job.location,
-            "internship": is_internship(job.role)}
+    data = {
+        "recipient_name": job.author_name,
+        "role": job.role,
+        "company": clean_company(job.company),
+        "technologies": job.technology,
+        "location": job.location,
+        "internship": is_internship(job.role),
+    }
     return {k: v for k, v in data.items() if v}  # no "null"s to pay for
 
 
 def write_email(job: Job, profile: dict, post_text: str = "") -> tuple[Draft, str]:
     """Returns (draft, the "provider:model" that wrote it)."""
-    user = (f"PROFILE:{_compact(profile)}\nJOB:{_compact(_job_summary(job))}\n"
-            f"THEIR POST:{wrap_post(trim_post(post_text, WRITE_POST_CHARS))}")
+    user = (
+        f"PROFILE:{_compact(profile)}\nJOB:{_compact(_job_summary(job))}\n"
+        f"THEIR POST:{wrap_post(trim_post(post_text, WRITE_POST_CHARS))}"
+    )
     data, model = llm.chat_json_model("writer", WRITE_PROMPT, user, temperature=0.4)
     return _validate(Draft, data), model
 
 
-def review_email(draft: Draft, job: Job, profile: dict, problems: list[str] | None = None,
-                 writer: str | None = None) -> tuple[Review, str]:
+def review_email(
+    draft: Draft, job: Job, profile: dict, problems: list[str] | None = None, writer: str | None = None
+) -> tuple[Review, str]:
     """The reviewer chain reviews, never the model that wrote the draft (`writer`).
     If every reviewer model fails, the error goes up and the job waits; there is no
     "writer reviews itself" fallback any more. Returns (review, "reviewer:provider:model")."""
     system = REVIEW_PROMPT
     if problems:
         system += FIX_PROMPT_SUFFIX.format(problems="\n".join(f"- {p}" for p in problems))
-    user = (f"PROFILE:{_compact(profile)}\nJOB:{_compact(_job_summary(job))}\n"
-            f"DRAFT SUBJECT: {draft.subject}\nDRAFT BODY:\n{draft.body}")
+    user = (
+        f"PROFILE:{_compact(profile)}\nJOB:{_compact(_job_summary(job))}\n"
+        f"DRAFT SUBJECT: {draft.subject}\nDRAFT BODY:\n{draft.body}"
+    )
     exclude = {writer} if writer else set()
     data, model = llm.chat_json_model("reviewer", system, user, temperature=0.2, exclude=exclude)
     return _validate(Review, data), f"reviewer:{model}"
@@ -487,24 +571,31 @@ def review_email(draft: Draft, job: Job, profile: dict, problems: list[str] | No
 # ---------- plain-Python checks (no AI) ----------
 
 NUMBER_RE = re.compile(r"\d+(?:\.\d+)?")
-PLACEHOLDER_RE = re.compile(r"[\[\]{}<>]|\bTODO\b|\bXXX\b|your name|company name|\brole name\b",
-                            re.IGNORECASE)
+PLACEHOLDER_RE = re.compile(
+    r"[\[\]{}<>]|\bTODO\b|\bXXX\b|your name|company name|\brole name\b", re.IGNORECASE
+)
 # The candidate has 2+ years of experience: an email must never pretend otherwise
 # (an internship email included).
-FALSE_LEVEL_RE = re.compile(r"\bfreshers?\b|\brecent(?:ly)? graduat\w*|\bfinal[- ]year\b|"
-                            r"\bI am (?:a|currently a) student\b|\bno (?:prior |professional )?experience\b",
-                            re.IGNORECASE)
-SPAM_RE = re.compile(r"\bguarantee[sd]?\b|\burgent(?:ly)?\b|\bfree\b|100\s*%|\bact now\b|"
-                     r"\brisk[- ]free\b|\bclick here\b|!!+", re.IGNORECASE)
-MAX_WORDS = 100   # the prompt asks for ~90
+FALSE_LEVEL_RE = re.compile(
+    r"\bfreshers?\b|\brecent(?:ly)? graduat\w*|\bfinal[- ]year\b|"
+    r"\bI am (?:a|currently a) student\b|\bno (?:prior |professional )?experience\b",
+    re.IGNORECASE,
+)
+SPAM_RE = re.compile(
+    r"\bguarantee[sd]?\b|\burgent(?:ly)?\b|\bfree\b|100\s*%|\bact now\b|"
+    r"\brisk[- ]free\b|\bclick here\b|!!+",
+    re.IGNORECASE,
+)
+MAX_WORDS = 100  # the prompt asks for ~90
 
 
 def _numbers(text: str) -> set[str]:
     return set(NUMBER_RE.findall(text))
 
 
-def code_checks(subject: str, body: str, profile: dict, allowed_text: str = "",
-                relocation: bool | None = None) -> list[str]:
+def code_checks(
+    subject: str, body: str, profile: dict, allowed_text: str = "", relocation: bool | None = None
+) -> list[str]:
     """Return a list of problems (empty list = OK).
 
     allowed_text: their post. Numbers from it may be quoted ("your 1-3 years role").
@@ -530,7 +621,9 @@ def code_checks(subject: str, body: str, profile: dict, allowed_text: str = "",
             problems.append(f"Needs exactly 3 bullets (has {len(bullets)})")
         for bullet in bullets:
             if not any(n.lower() in bullet.lower() for n in names):
-                problems.append(f"Bullet must name its project or company ({', '.join(names)}): {bullet[:60]!r}")
+                problems.append(
+                    f"Bullet must name its project or company ({', '.join(names)}): {bullet[:60]!r}"
+                )
     for phrase, pattern in REQUIRED_PHRASES.items():
         if not pattern.search(body):
             problems.append(f'Missing "{phrase}"')
@@ -561,7 +654,7 @@ class PipelineResult:
     feedback: dict = field(default_factory=dict)
 
 
-_drafting: set[int] = set()       # job ids being drafted right now
+_drafting: set[int] = set()  # job ids being drafted right now
 _drafting_lock = threading.Lock()
 
 
@@ -600,25 +693,40 @@ def _run_pipeline(session: Session, job_id: int) -> PipelineResult:
                 session.refresh(job)
                 return PipelineResult(job=job, rejected=True)
 
-        profile = profile_for(full_profile, job, post_text)   # after classify: technologies known
+        profile = profile_for(full_profile, job, post_text)  # after classify: technologies known
         v1, writer = write_email(job, profile, post_text)
         review, model_used = review_email(v1, job, profile, writer=writer)
         relocate_to = relocation_cities(job, post_text)
         _polish_review(review, job, relocate_to)
         # code_checks use the FULL profile: any true number is allowed.
-        problems = code_checks(review.improved_subject, review.improved_body, full_profile, post_text,
-                               relocation=bool(relocate_to))
+        problems = code_checks(
+            review.improved_subject,
+            review.improved_body,
+            full_profile,
+            post_text,
+            relocation=bool(relocate_to),
+        )
         if problems:  # reflection, round 2: tell the reviewer exactly what is still wrong
             review, model_used = review_email(v1, job, profile, problems, writer=writer)
             _polish_review(review, job, relocate_to)
-            problems = code_checks(review.improved_subject, review.improved_body, full_profile, post_text,
-                                   relocation=bool(relocate_to))
+            problems = code_checks(
+                review.improved_subject,
+                review.improved_body,
+                full_profile,
+                post_text,
+                relocation=bool(relocate_to),
+            )
 
-    feedback = {"issues": review.issues, "made_up_claims": review.made_up_claims,
-                "code_check_problems": problems, "needs_edit": bool(problems),
-                "job_fits_candidate": review.job_fits_candidate}
-    return _save_drafts(session, job, v1, review, model_used, feedback,
-                        writer=f"writer:{writer}", tokens=tokens.total)
+    feedback = {
+        "issues": review.issues,
+        "made_up_claims": review.made_up_claims,
+        "code_check_problems": problems,
+        "needs_edit": bool(problems),
+        "job_fits_candidate": review.job_fits_candidate,
+    }
+    return _save_drafts(
+        session, job, v1, review, model_used, feedback, writer=f"writer:{writer}", tokens=tokens.total
+    )
 
 
 def _apply_classification(job: Job, c: Classification) -> str | None:
@@ -645,8 +753,12 @@ def _apply_classification(job: Job, c: Classification) -> str | None:
 
 def _polish_review(review: Review, job: Job, relocate_to: list[str] | None = None) -> None:
     review.improved_subject, review.improved_body = polish(
-        review.improved_subject, review.improved_body, job.company, internship=is_internship(job.role),
-        relocate_to=relocate_to)
+        review.improved_subject,
+        review.improved_body,
+        job.company,
+        internship=is_internship(job.role),
+        relocate_to=relocate_to,
+    )
 
 
 RELEVANCE_REJECTS = ("ai: not a software developer role", "ai: not my stack", "ai: location")
@@ -672,15 +784,22 @@ def classify_and_check(job: Job, post_text: str) -> str | None:
     return reason
 
 
-def _save_drafts(session, job, v1: Draft, review: Review, model_used, feedback,
-                 writer: str, tokens: int | None = None) -> PipelineResult:
+def _save_drafts(
+    session, job, v1: Draft, review: Review, model_used, feedback, writer: str, tokens: int | None = None
+) -> PipelineResult:
     # Re-running replaces the old drafts.
     session.exec(delete(EmailDraft).where(EmailDraft.job_id == job.id))
     d1 = EmailDraft(job_id=job.id, version=1, subject=v1.subject, body=v1.body, model_used=writer)
-    d2 = EmailDraft(job_id=job.id, version=2, subject=review.improved_subject,
-                    body=review.improved_body, reviewer_score=review.score,
-                    reviewer_feedback=json.dumps(feedback), model_used=model_used,
-                    tokens_used=tokens)
+    d2 = EmailDraft(
+        job_id=job.id,
+        version=2,
+        subject=review.improved_subject,
+        body=review.improved_body,
+        reviewer_score=review.score,
+        reviewer_feedback=json.dumps(feedback),
+        model_used=model_used,
+        tokens_used=tokens,
+    )
     job.status, job.reject_reason = JobStatus.drafted, None
     session.add_all([d1, d2, job])
     session.commit()

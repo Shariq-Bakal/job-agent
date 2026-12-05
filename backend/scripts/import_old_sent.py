@@ -8,6 +8,7 @@ After this, the mailer skips those addresses ("already emailed by the old script
 Safe to run again: addresses that are already in the table are skipped.
 The old files are only READ, never changed.
 """
+
 import json
 import sys
 from pathlib import Path
@@ -24,7 +25,7 @@ CHUNK = 500  # SQLite limits how many values fit in one "IN (...)" query
 
 def read_sent_file(path: Path) -> list[str]:
     """The old format is {"sent": ["a@x.com", ...], "last_updated": "..."}."""
-    with open(path, "r", encoding="utf-8") as f:  # read-only
+    with open(path, encoding="utf-8") as f:  # read-only
         data = json.load(f)
     sent = data.get("sent", []) if isinstance(data, dict) else data
     return [item for item in sent if isinstance(item, str)]
@@ -47,9 +48,10 @@ def import_emails(session: Session, emails: list[str], source: str = "old_script
     """Insert addresses that are not in the table yet. Returns how many were added."""
     existing = set()
     for i in range(0, len(emails), CHUNK):
-        chunk = emails[i:i + CHUNK]
-        existing.update(session.exec(
-            select(PreviouslyEmailed.email).where(PreviouslyEmailed.email.in_(chunk))).all())
+        chunk = emails[i : i + CHUNK]
+        existing.update(
+            session.exec(select(PreviouslyEmailed.email).where(PreviouslyEmailed.email.in_(chunk))).all()
+        )
     new = [e for e in emails if e not in existing]
     session.add_all(PreviouslyEmailed(email=e, source=source) for e in new)
     session.commit()
@@ -81,9 +83,11 @@ def run(paths: list[Path]) -> dict:
     }
     print(f"\nEmails found:    {counts['found']}")
     print(f"Imported:        {counts['imported']}")
-    print(f"Skipped:         {counts['skipped']}"
-          f"  (duplicates {counts['skipped_duplicates']}, not an email {counts['skipped_invalid']},"
-          f" already imported {counts['skipped_already_imported']})")
+    print(
+        f"Skipped:         {counts['skipped']}"
+        f"  (duplicates {counts['skipped_duplicates']}, not an email {counts['skipped_invalid']},"
+        f" already imported {counts['skipped_already_imported']})"
+    )
     return counts
 
 

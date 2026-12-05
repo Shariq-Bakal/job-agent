@@ -21,16 +21,17 @@ export default function JobDetail({ id }) {
 
   // Fetch the job, then copy its V2 draft into the editable fields.
   const load = useCallback(
-    () => getJob(id)
-      .then((d) => {
-        setDetail(d);
-        const v2 = d.drafts.find((x) => x.version === 2);
-        setSubject(v2?.subject || "");
-        setBody(v2?.body || "");
-        setProblems(null);
-        setError(null);
-      })
-      .catch((e) => setError(e.message)),
+    () =>
+      getJob(id)
+        .then((d) => {
+          setDetail(d);
+          const v2 = d.drafts.find((x) => x.version === 2);
+          setSubject(v2?.subject || "");
+          setBody(v2?.body || "");
+          setProblems(null);
+          setError(null);
+        })
+        .catch((e) => setError(e.message)),
     [id],
   );
 
@@ -72,7 +73,9 @@ export default function JobDetail({ id }) {
 
   return (
     <div className="space-y-4">
-      <Link href="/jobs" className="text-sm text-blue-600">← All jobs</Link>
+      <Link href="/jobs" className="text-sm text-blue-600">
+        ← All jobs
+      </Link>
       <div className="flex flex-wrap items-center gap-3">
         <h1 className="text-2xl font-bold">{job.role || "Unknown role"}</h1>
         <span className="text-gray-500">{job.company || ""}</span>
@@ -88,32 +91,65 @@ export default function JobDetail({ id }) {
       {notice && <p className="rounded bg-green-50 p-2 text-sm text-green-800">{notice}</p>}
 
       <div className="flex flex-wrap gap-2">
-        <Button busy={busy === "save"} disabled={!v2 || locked || !dirty}
+        <Button
+          busy={busy === "save"}
+          disabled={!v2 || locked || !dirty}
           onClick={async () => {
-            setBusy("save"); setError(null); setNotice(null);
+            setBusy("save");
+            setError(null);
+            setNotice(null);
             try {
               const p = await save();
               setProblems(p);
               await load();
               setProblems(p);
               setNotice("Saved.");
-            } catch (e) { setError(e.message); } finally { setBusy(null); }
-          }}>
+            } catch (e) {
+              setError(e.message);
+            } finally {
+              setBusy(null);
+            }
+          }}
+        >
           Save
         </Button>
-        <Button variant="success" busy={busy === "approve"}
+        <Button
+          variant="success"
+          busy={busy === "approve"}
           disabled={!v2 || locked || (job.status === "approved" && !dirty)}
-          onClick={() => act("approve", async () => { if (dirty) await save(); await approveJob(id); },
-            "Approved. It will be sent with the next 'Send approved'.")}>
+          onClick={() =>
+            act(
+              "approve",
+              async () => {
+                if (dirty) await save();
+                await approveJob(id);
+              },
+              "Approved. It will be sent with the next 'Send approved'.",
+            )
+          }
+        >
           {dirty ? "Save & Approve" : "Approve"}
         </Button>
-        <Button variant="danger" busy={busy === "reject"} disabled={locked || job.status === "rejected"}
-          onClick={() => act("reject", () => updateJob(id, { status: "rejected", reject_reason: "rejected by me" }),
-            "Rejected.")}>
+        <Button
+          variant="danger"
+          busy={busy === "reject"}
+          disabled={locked || job.status === "rejected"}
+          onClick={() =>
+            act(
+              "reject",
+              () => updateJob(id, { status: "rejected", reject_reason: "rejected by me" }),
+              "Rejected.",
+            )
+          }
+        >
           Reject
         </Button>
-        <Button variant="plain" busy={busy === "rerun"} disabled={locked || oldScript}
-          onClick={() => act("rerun", () => draftJob(id), "AI pipeline finished.")}>
+        <Button
+          variant="plain"
+          busy={busy === "rerun"}
+          disabled={locked || oldScript}
+          onClick={() => act("rerun", () => draftJob(id), "AI pipeline finished.")}
+        >
           Re-run AI
         </Button>
         {busy === "rerun" && <span className="text-sm text-gray-500">This can take ~30 seconds…</span>}
@@ -123,22 +159,38 @@ export default function JobDetail({ id }) {
         <Column title="Original LinkedIn post">
           {post ? (
             <>
-              <div className="mb-2 text-sm text-gray-600">{post.author} {post.headline ? `· ${post.headline}` : ""}</div>
+              <div className="mb-2 text-sm text-gray-600">
+                {post.author} {post.headline ? `· ${post.headline}` : ""}
+              </div>
               <pre className="whitespace-pre-wrap font-sans text-sm">{post.text}</pre>
               {post.post_url?.startsWith("https://www.linkedin.com/") && (
-                <a href={post.post_url} target="_blank" rel="noreferrer" className="mt-2 block text-sm text-blue-600">
+                <a
+                  href={post.post_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="mt-2 block text-sm text-blue-600"
+                >
                   Open on LinkedIn ↗
                 </a>
               )}
             </>
-          ) : <p className="text-sm text-gray-500">Added by hand, no post.</p>}
+          ) : (
+            <p className="text-sm text-gray-500">Added by hand, no post.</p>
+          )}
         </Column>
         <Column title="V1: first draft (writer model)">
           <DraftView draft={v1} />
         </Column>
         <Column title="Review + V2 (editable)">
-          <ReviewPanel draft={v2} subject={subject} body={body} onSubject={setSubject}
-            onBody={setBody} problems={problems} readOnly={locked} />
+          <ReviewPanel
+            draft={v2}
+            subject={subject}
+            body={body}
+            onSubject={setSubject}
+            onBody={setBody}
+            problems={problems}
+            readOnly={locked}
+          />
         </Column>
       </div>
     </div>

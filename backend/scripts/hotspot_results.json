@@ -1,0 +1,42 @@
+{
+  "0-before": {
+    "filters": {
+      "posts": 1000,
+      "median_ms": 1798.13,
+      "min_ms": 1788.53
+    },
+    "dashboard": {
+      "/stats": {
+        "median_ms": 3.25,
+        "queries": 4
+      },
+      "/usage": {
+        "median_ms": 3.85,
+        "queries": 5
+      },
+      "/automation": {
+        "median_ms": 2.55,
+        "queries": 4
+      },
+      "/drafts/recent?limit=10": {
+        "median_ms": 3.42,
+        "queries": 3
+      },
+      "/jobs?page=1&limit=20": {
+        "median_ms": 2.52,
+        "queries": 2
+      },
+      "total_median_ms": 15.59
+    },
+    "recheck": {
+      "unsent (rules only)": {
+        "median_ms": 103.06,
+        "min_ms": 92.95
+      },
+      "rejected (rules only)": {
+        "median_ms": 620.06,
+        "min_ms": 595.09
+      }
+    }
+  }
+}

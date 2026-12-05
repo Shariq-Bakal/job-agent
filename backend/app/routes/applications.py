@@ -1,5 +1,6 @@
 """Tracker routes: list applications (with follow-ups due) and update their status."""
-from datetime import datetime, timezone
+
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlmodel import Session, func, select
@@ -23,7 +24,7 @@ def follow_up_filter():
     waiting = [ApplicationStatus.sent]
     if mailer.settings.DRY_RUN:
         waiting.append(ApplicationStatus.dry_run)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     return (Application.status.in_(waiting), Application.follow_up_on <= now)
 
 
@@ -48,7 +49,8 @@ def list_applications(
         .join(Job, Job.id == Application.job_id)
         .where(*filters)
         .order_by(Application.sent_at.desc(), Application.id.desc())
-        .offset((page - 1) * limit).limit(limit)
+        .offset((page - 1) * limit)
+        .limit(limit)
     ).all()
     items = [ApplicationOut(application=a, role=role, company=company) for a, role, company in rows]
     return ApplicationList(items=items, total=total, page=page, limit=limit)

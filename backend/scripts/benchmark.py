@@ -4,6 +4,7 @@
 
 Each endpoint: 2 warm-up calls, then 20 measured calls. Time is read from the
 X-Process-Time-ms header (server time), queries from X-DB-Queries."""
+
 import json
 import os
 import statistics
@@ -25,8 +26,12 @@ RESULTS = Path(__file__).resolve().parent / "benchmark_results.json"
 
 
 def endpoints(client):
-    drafted_ids = [r[0] for r in db.engine.connect().execute(
-        text("SELECT id FROM job WHERE status='drafted' ORDER BY id LIMIT 20"))]
+    drafted_ids = [
+        r[0]
+        for r in db.engine.connect().execute(
+            text("SELECT id FROM job WHERE status='drafted' ORDER BY id LIMIT 20")
+        )
+    ]
     last_page = client.get("/jobs?limit=20").json()["total"] // 20
     return {
         "GET /jobs (page 1)": lambda i: "/jobs?page=1&limit=20",
@@ -51,9 +56,12 @@ def measure(client, make_path):
         if i >= WARMUP:
             times.append(float(r.headers["X-Process-Time-ms"]))
             queries.add(int(r.headers["X-DB-Queries"]))
-    return {"avg_ms": round(statistics.mean(times), 2), "median_ms": round(statistics.median(times), 2),
-            "min_ms": round(min(times), 2),
-            "queries": max(queries)}
+    return {
+        "avg_ms": round(statistics.mean(times), 2),
+        "median_ms": round(statistics.median(times), 2),
+        "min_ms": round(min(times), 2),
+        "queries": max(queries),
+    }
 
 
 def main():

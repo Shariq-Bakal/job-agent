@@ -14,6 +14,7 @@ For each request the chain is tried in order:
 If every model is exhausted: LLMExhaustedError (callers leave the job for the next run)
 and ONE notification per role until the earliest reset.
 """
+
 import contextvars
 import json
 import logging
@@ -21,7 +22,7 @@ import re
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import openai
@@ -41,10 +42,10 @@ ROLES = {"writer": "WRITER_MODELS", "reviewer": "REVIEWER_MODELS"}
 # Less hidden "thinking" = far fewer output tokens. Model-id prefix -> reasoning_effort.
 # (If a model refuses the setting, the request is retried without it.)
 REASONING = {"openai/gpt-oss": "low", "qwen/qwen3": "none", "gemini-3": "low"}
-BACKOFF_SECONDS = (2, 4, 8)          # timeouts / connection problems: waits before retry 1, 2, 3
-RATE_LIMIT_WAIT = 20                 # per-minute 429 without a Retry-After header
+BACKOFF_SECONDS = (2, 4, 8)  # timeouts / connection problems: waits before retry 1, 2, 3
+RATE_LIMIT_WAIT = 20  # per-minute 429 without a Retry-After header
 MAX_RATE_LIMIT_WAIT = 60
-GONE_FOR = timedelta(days=7)         # a "not found" model is re-tried after this
+GONE_FOR = timedelta(days=7)  # a "not found" model is re-tried after this
 NETWORK_ERRORS = (openai.APITimeoutError, openai.APIConnectionError)
 
 
@@ -71,7 +72,7 @@ class LLMExhaustedError(LLMRateLimitError):
 @dataclass
 class Answer:
     text: str
-    model: str          # the "provider:model" that answered
+    model: str  # the "provider:model" that answered
 
 
 # ---------- clients + chains ----------
@@ -135,7 +136,7 @@ def parse_json(text: str) -> dict:
         if start == -1 or end <= start:
             raise LLMFormatError(f"No JSON object in model output: {text[:120]!r}")
         try:
-            data = json.loads(text[start:end + 1])
+            data = json.loads(text[start : end + 1])
         except json.JSONDecodeError as exc:
             raise LLMFormatError(f"Invalid JSON from model: {exc}") from exc
     if not isinstance(data, dict):
@@ -147,9 +148,12 @@ def parse_json(text: str) -> dict:
 
 DAILY_RE = re.compile(r"per[ _-]?day|PerDay|\bTPD\b|\bRPD\b|daily", re.IGNORECASE)
 MINUTE_RE = re.compile(r"per[ _-]?minute|PerMinute|\bTPM\b|\bRPM\b", re.IGNORECASE)
-WAIT_RE = re.compile(r"(?:try again|retry) in\s*(?:(\d+)h)?\s*(?:(\d+)m(?!s))?\s*(?:([\d.]+)s)?", re.IGNORECASE)
-GONE_RE = re.compile(r"decommissioned|model_not_found|does not exist|not found|no longer supported",
-                     re.IGNORECASE)
+WAIT_RE = re.compile(
+    r"(?:try again|retry) in\s*(?:(\d+)h)?\s*(?:(\d+)m(?!s))?\s*(?:([\d.]+)s)?", re.IGNORECASE
+)
+GONE_RE = re.compile(
+    r"decommissioned|model_not_found|does not exist|not found|no longer supported", re.IGNORECASE
+)
 
 
 def _error_text(exc: Exception) -> str:
@@ -195,25 +199,27 @@ def reset_time(provider: str, exc: Exception) -> datetime:
     """When a daily limit is expected to reset: what the provider said, else
     Gemini = midnight Pacific time (documented), Groq = midnight UTC (an estimate).
     A wrong guess only costs one more 429, which marks it again."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     wait = retry_after(exc)
     if wait and wait > MAX_RATE_LIMIT_WAIT:
         return now + timedelta(seconds=wait)
-    tz = ZoneInfo("America/Los_Angeles") if provider == "gemini" else timezone.utc
+    tz = ZoneInfo("America/Los_Angeles") if provider == "gemini" else UTC
     local = now.astimezone(tz)
     midnight = (local + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
-    return midnight.astimezone(timezone.utc)
+    return midnight.astimezone(UTC)
 
 
 # ---------- exhausted models (saved, so the scheduler, CLI and Dashboard agree) ----------
+
 
 def exhausted_models() -> dict[str, dict]:
     """{spec: {"until", "reason"}} for models that are still blocked. {} if the DB is unavailable."""
     try:
         from app import db
         from app.models import ModelLimit
+
         with db.new_session() as session:
-            rows = session.exec(select(ModelLimit).where(ModelLimit.until > datetime.now(timezone.utc))).all()
+            rows = session.exec(select(ModelLimit).where(ModelLimit.until > datetime.now(UTC))).all()
             return {r.spec: {"until": r.until, "reason": r.reason} for r in rows}
     except Exception as exc:
         log.warning("Could not read model limits: %s", type(exc).__name__)
@@ -221,13 +227,16 @@ def exhausted_models() -> dict[str, dict]:
 
 
 def mark_exhausted(spec: str, until: datetime, reason: str) -> None:
-    log.warning("!!! Model %s is unavailable until %s UTC: %s", spec, until.strftime("%Y-%m-%d %H:%M"), reason)
+    log.warning(
+        "!!! Model %s is unavailable until %s UTC: %s", spec, until.strftime("%Y-%m-%d %H:%M"), reason
+    )
     try:
         from app import db
         from app.models import ModelLimit
+
         with db.new_session() as session:
             row = session.get(ModelLimit, spec) or ModelLimit(spec=spec, until=until, reason=reason)
-            row.until, row.reason, row.updated_at = until, reason[:300], datetime.now(timezone.utc)
+            row.until, row.reason, row.updated_at = until, reason[:300], datetime.now(UTC)
             session.add(row)
             session.commit()
     except Exception as exc:
@@ -239,36 +248,52 @@ def notify_all_exhausted(role: str) -> None:
     try:
         from app import db, notify
         from app.models import AppState
+
         limits = exhausted_models()
         resets = [v["until"] for s, v in limits.items() if s in chain(role)]
-        earliest = min(resets) if resets else datetime.now(timezone.utc)
+        earliest = min(resets) if resets else datetime.now(UTC)
         key = f"all_exhausted_{role}"
         with db.new_session() as session:
             row = session.get(AppState, key)
-            if row and row.value and row.value >= datetime.now(timezone.utc).isoformat():
+            if row and row.value and row.value >= datetime.now(UTC).isoformat():
                 return  # already told you; that window hasn't ended yet
             row = row or AppState(key=key)
-            row.value = earliest.replace(tzinfo=timezone.utc).isoformat() if earliest.tzinfo is None \
+            row.value = (
+                earliest.replace(tzinfo=UTC).isoformat()
+                if earliest.tzinfo is None
                 else earliest.isoformat()
+            )
             session.add(row)
             session.commit()
-        notify.notify("AI models exhausted",
-                      f"All {role} models hit their daily free limit. Drafting stops until about "
-                      f"{earliest.strftime('%H:%M')} UTC; remaining jobs wait for the next run. "
-                      f"Add more models to {ROLES[role]} (or GEMINI_API_KEY) to keep going.")
+        notify.notify(
+            "AI models exhausted",
+            f"All {role} models hit their daily free limit. Drafting stops until about "
+            f"{earliest.strftime('%H:%M')} UTC; remaining jobs wait for the next run. "
+            f"Add more models to {ROLES[role]} (or GEMINI_API_KEY) to keep going.",
+        )
     except Exception as exc:
         log.warning("Could not send the 'all exhausted' notification: %s", type(exc).__name__)
 
 
 # ---------- calling the models ----------
 
-def complete(role: str, system: str, user: str, json_mode: bool = True, temperature: float = 0.3,
-             sleep=time.sleep, exclude: set[str] | frozenset = frozenset()) -> Answer:
+
+def complete(
+    role: str,
+    system: str,
+    user: str,
+    json_mode: bool = True,
+    temperature: float = 0.3,
+    sleep=time.sleep,
+    exclude: set[str] | frozenset = frozenset(),
+) -> Answer:
     """Ask the first usable model of the role's chain. See the module docstring for the rules."""
     candidates = [s for s in chain(role) if s not in exclude]
     if not candidates:
-        raise LLMConfigError(f"No {role} model left (the reviewer can't be the writer). "
-                             f"Add another model to {ROLES[role]} in backend/.env.")
+        raise LLMConfigError(
+            f"No {role} model left (the reviewer can't be the writer). "
+            f"Add another model to {ROLES[role]} in backend/.env."
+        )
     limits = exhausted_models()
     minute_limited, errors, no_key = [], [], []
     for spec in candidates:
@@ -287,8 +312,11 @@ def complete(role: str, system: str, user: str, json_mode: bool = True, temperat
         except _DailyLimit as exc:
             mark_exhausted(spec, reset_time(provider, exc.cause), f"daily limit: {_short(exc.cause)}")
         except _ModelGone as exc:
-            mark_exhausted(spec, datetime.now(timezone.utc) + GONE_FOR,
-                           f"model not available (update {ROLES[role]}): {_short(exc.cause)}")
+            mark_exhausted(
+                spec,
+                datetime.now(UTC) + GONE_FOR,
+                f"model not available (update {ROLES[role]}): {_short(exc.cause)}",
+            )
         except _MinuteLimit:
             minute_limited.append(spec)
         except LLMError as exc:  # auth error, server error, ... : try the next model
@@ -299,11 +327,14 @@ def complete(role: str, system: str, user: str, json_mode: bool = True, temperat
     usable = [s for s in candidates if split_spec(s)[0] in PROVIDERS and has_key(split_spec(s)[0])]
     if usable and all(s in still_blocked for s in usable):
         notify_all_exhausted(role)
-        raise LLMExhaustedError(f"All {role} models are at their daily limit (or unavailable). "
-                                f"Remaining jobs wait for the next run.")
+        raise LLMExhaustedError(
+            f"All {role} models are at their daily limit (or unavailable). "
+            f"Remaining jobs wait for the next run."
+        )
     if minute_limited:
-        raise LLMRateLimitError(f"Rate limit (429) on {', '.join(minute_limited)}. "
-                                f"It will be tried again in the next run.")
+        raise LLMRateLimitError(
+            f"Rate limit (429) on {', '.join(minute_limited)}. It will be tried again in the next run."
+        )
     if errors:
         raise LLMError(errors[-1][:300])
     keys = " or ".join(sorted(set(no_key)))
@@ -346,7 +377,9 @@ def _call_model(provider, model, spec, role, system, user, json_mode, temperatur
             sleep(wait)
         except NETWORK_ERRORS as exc:
             if network_tries == len(BACKOFF_SECONDS):
-                raise LLMError(f"{spec} failed after {network_tries + 1} tries: {type(exc).__name__}") from exc
+                raise LLMError(
+                    f"{spec} failed after {network_tries + 1} tries: {type(exc).__name__}"
+                ) from exc
             log.warning("Model %s network error attempt=%d: %s", spec, network_tries + 1, type(exc).__name__)
             sleep(BACKOFF_SECONDS[network_tries])
             network_tries += 1
@@ -357,8 +390,13 @@ def _call_model(provider, model, spec, role, system, user, json_mode, temperatur
             raise LLMError(f"{role} error ({spec}): {_short(exc)}") from exc
         else:
             tokens = record_usage(spec, usage)
-            log.info("LLM ok role=%s model=%s seconds=%.1f tokens=%s", role, spec,
-                     time.monotonic() - started, tokens)
+            log.info(
+                "LLM ok role=%s model=%s seconds=%.1f tokens=%s",
+                role,
+                spec,
+                time.monotonic() - started,
+                tokens,
+            )
             return text
 
 
@@ -415,7 +453,7 @@ _tracker: contextvars.ContextVar = contextvars.ContextVar("token_tracker", defau
 
 @dataclass
 class TokenTracker:
-    calls: list = field(default_factory=list)   # (model, prompt, completion)
+    calls: list = field(default_factory=list)  # (model, prompt, completion)
 
     @property
     def total(self) -> int:
@@ -450,16 +488,25 @@ def record_usage(model: str, usage) -> int | None:
     try:
         from app import db
         from app.models import TokenUsage
+
         # One atomic "insert, or add to the existing row" (safe with parallel threads).
-        stmt = sqlite_insert(TokenUsage).values(day=today(), model=model, requests=1,
-                                                prompt_tokens=prompt, completion_tokens=completion,
-                                                total_tokens=total)
-        stmt = stmt.on_conflict_do_update(index_elements=["day", "model"], set_={
-            "requests": TokenUsage.requests + 1,
-            "prompt_tokens": TokenUsage.prompt_tokens + prompt,
-            "completion_tokens": TokenUsage.completion_tokens + completion,
-            "total_tokens": TokenUsage.total_tokens + total,
-        })
+        stmt = sqlite_insert(TokenUsage).values(
+            day=today(),
+            model=model,
+            requests=1,
+            prompt_tokens=prompt,
+            completion_tokens=completion,
+            total_tokens=total,
+        )
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["day", "model"],
+            set_={
+                "requests": TokenUsage.requests + 1,
+                "prompt_tokens": TokenUsage.prompt_tokens + prompt,
+                "completion_tokens": TokenUsage.completion_tokens + completion,
+                "total_tokens": TokenUsage.total_tokens + total,
+            },
+        )
         with db.new_session() as session:
             session.exec(stmt)
             session.commit()
@@ -481,24 +528,40 @@ def model_statuses() -> list[dict]:
             state = "no key"
         else:
             state = "ok"
-        rows.append({"spec": spec, "roles": roles, "state": state,
-                     "until": limits.get(spec, {}).get("until"),
-                     "reason": limits.get(spec, {}).get("reason")})
+        rows.append(
+            {
+                "spec": spec,
+                "roles": roles,
+                "state": state,
+                "until": limits.get(spec, {}).get("until"),
+                "reason": limits.get(spec, {}).get("reason"),
+            }
+        )
     return rows
 
 
 def usage_summary(session: Session, days: int = 7) -> dict:
     """Today's tokens per model, the last `days` days, and every model's state."""
     from app.models import TokenUsage
-    rows = session.exec(select(TokenUsage).where(TokenUsage.day == today())
-                        .order_by(TokenUsage.model)).all()
-    per_day = session.exec(select(TokenUsage.day, func.sum(TokenUsage.total_tokens),
-                                  func.sum(TokenUsage.requests))
-                           .group_by(TokenUsage.day).order_by(TokenUsage.day.desc()).limit(days)).all()
+
+    rows = session.exec(select(TokenUsage).where(TokenUsage.day == today()).order_by(TokenUsage.model)).all()
+    per_day = session.exec(
+        select(TokenUsage.day, func.sum(TokenUsage.total_tokens), func.sum(TokenUsage.requests))
+        .group_by(TokenUsage.day)
+        .order_by(TokenUsage.day.desc())
+        .limit(days)
+    ).all()
     return {
-        "today": [{"model": r.model, "requests": r.requests, "prompt_tokens": r.prompt_tokens,
-                   "completion_tokens": r.completion_tokens, "total_tokens": r.total_tokens}
-                  for r in rows],
+        "today": [
+            {
+                "model": r.model,
+                "requests": r.requests,
+                "prompt_tokens": r.prompt_tokens,
+                "completion_tokens": r.completion_tokens,
+                "total_tokens": r.total_tokens,
+            }
+            for r in rows
+        ],
         "today_total": sum(r.total_tokens for r in rows),
         "days": [{"day": d, "total_tokens": t or 0, "requests": n or 0} for d, t, n in per_day],
         "writer_model": model_name("writer"),

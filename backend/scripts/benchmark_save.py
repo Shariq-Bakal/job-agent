@@ -1,5 +1,6 @@
 """Measure save_posts() on a COPY of data/perf.db: 200 scraped posts, half from
 recruiters already in the database.     .venv/bin/python -m scripts.benchmark_save [label]"""
+
 import json
 import os
 import sqlite3
@@ -23,8 +24,14 @@ def fake_posts(run: int, n: int = 200) -> list[dict]:
     posts = []
     for i in range(n):
         email = f"hr{i + 1}@company{i}.com" if i % 2 else f"new{run}_{i}@startup{i}.io"
-        posts.append({"author": f"R{i}", "headline": "HR", "post_url": "",
-                      "text": f"Run {run} post {i}: we are hiring a React developer (1-3 years). Mail {email}"})
+        posts.append(
+            {
+                "author": f"R{i}",
+                "headline": "HR",
+                "post_url": "",
+                "text": f"Run {run} post {i}: we are hiring a React developer (1-3 years). Mail {email}",
+            }
+        )
     return posts
 
 
@@ -45,7 +52,7 @@ def main():
     times, queries = [], []
     for run in range(5):
         db.engine.dispose()  # close connections to the previous copy
-        fresh_copy()         # same starting point for every run
+        fresh_copy()  # same starting point for every run
         posts = fake_posts(run)
         with db.new_session() as session, count_queries() as counter:
             start = time.perf_counter()
@@ -55,10 +62,16 @@ def main():
     db.engine.dispose()
     for suffix in ("", "-wal", "-shm"):
         Path(f"{COPY}{suffix}").unlink(missing_ok=True)
-    result = {"avg_ms": round(statistics.mean(times), 1), "median_ms": round(statistics.median(times), 1),
-              "queries": max(queries), "counts": counts}
-    print(f"{label}: save_posts(200 posts) avg {result['avg_ms']} ms, median {result['median_ms']} ms, "
-          f"{result['queries']} SQL statements, {counts}")
+    result = {
+        "avg_ms": round(statistics.mean(times), 1),
+        "median_ms": round(statistics.median(times), 1),
+        "queries": max(queries),
+        "counts": counts,
+    }
+    print(
+        f"{label}: save_posts(200 posts) avg {result['avg_ms']} ms, median {result['median_ms']} ms, "
+        f"{result['queries']} SQL statements, {counts}"
+    )
     all_results = json.loads(RESULTS.read_text()) if RESULTS.exists() else {}
     all_results.setdefault("save_posts", {})[label] = result
     RESULTS.write_text(json.dumps(all_results, indent=2))

@@ -12,6 +12,7 @@ Rules:
       Gmail login refused          -> sending paused
       bounce rate > MAX_BOUNCE_RATE in 24 h -> sending paused
 """
+
 import imaplib
 import json
 import logging
@@ -19,7 +20,7 @@ import smtplib
 import threading
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -42,13 +43,15 @@ scheduler: BackgroundScheduler | None = None
 @dataclass
 class Deps:
     """The outside world. Tests replace these with fakes."""
+
     smtp_factory: object = smtplib.SMTP
     imap_factory: object = imaplib.IMAP4_SSL
-    wait: object = None          # delay between emails (None = mailer's stoppable wait)
+    wait: object = None  # delay between emails (None = mailer's stoppable wait)
     scrape_sleep: object = time.sleep
 
 
 # ---------- small saved settings (on/off, paused reasons) ----------
+
 
 def get_state(session: Session, key: str) -> str | None:
     row = session.get(AppState, key)
@@ -71,6 +74,7 @@ def pause(session: Session, key: str, reason: str, title: str, what_to_do: str) 
 
 
 # ---------- the auto-send quality gate ----------
+
 
 def _model_of(draft: EmailDraft | None) -> str | None:
     """'reviewer:groq:openai/gpt-oss-120b' -> 'groq:openai/gpt-oss-120b'"""
@@ -111,6 +115,7 @@ def apply_gate(session: Session, job: Job, v2: EmailDraft, v1: EmailDraft | None
 
 # ---------- the steps of one cycle ----------
 
+
 def step_scrape(deps: Deps) -> dict:
     with db.new_session() as session:
         paused = get_state(session, SCRAPE_PAUSED)
@@ -122,12 +127,20 @@ def step_scrape(deps: Deps) -> dict:
     s = scraper.status
     if s.blocked:
         with db.new_session() as session:
-            pause(session, SCRAPE_PAUSED, "LinkedIn showed a login or captcha page",
-                  "LinkedIn scraping stopped",
-                  "Run 'python -m app.scraper --check-login' (or --login), then click "
-                  "Resume scraping on the Dashboard")
-    result = {"posts_found": s.posts_found, "jobs_created": s.jobs_created,
-              "rejected": s.rejected, "duplicates": s.duplicates}
+            pause(
+                session,
+                SCRAPE_PAUSED,
+                "LinkedIn showed a login or captcha page",
+                "LinkedIn scraping stopped",
+                "Run 'python -m app.scraper --check-login' (or --login), then click "
+                "Resume scraping on the Dashboard",
+            )
+    result = {
+        "posts_found": s.posts_found,
+        "jobs_created": s.jobs_created,
+        "rejected": s.rejected,
+        "duplicates": s.duplicates,
+    }
     if s.error:
         result["error"] = s.error
     return result
@@ -136,8 +149,12 @@ def step_scrape(deps: Deps) -> dict:
 def step_draft(deps: Deps) -> dict:
     counts = {"drafted": 0, "rejected_by_ai": 0, "auto_approved": 0, "needs_review": 0, "failed": 0}
     with db.new_session() as session:
-        job_ids = session.exec(select(Job.id).where(Job.status == JobStatus.new)
-                               .order_by(Job.id).limit(settings.MAX_DRAFTS_PER_RUN)).all()
+        job_ids = session.exec(
+            select(Job.id)
+            .where(Job.status == JobStatus.new)
+            .order_by(Job.id)
+            .limit(settings.MAX_DRAFTS_PER_RUN)
+        ).all()
     for job_id in job_ids:
         with db.new_session() as session:
             try:
@@ -171,8 +188,13 @@ def step_replies(deps: Deps) -> dict:
         return {"skipped": str(exc)}
     except inbox.InboxAuthError as exc:
         with db.new_session() as session:
-            pause(session, SEND_PAUSED, "Gmail refused the login (IMAP)", "Sending stopped",
-                  "Check GMAIL_APP_PASSWORD in backend/.env, then click Resume sending")
+            pause(
+                session,
+                SEND_PAUSED,
+                "Gmail refused the login (IMAP)",
+                "Sending stopped",
+                "Check GMAIL_APP_PASSWORD in backend/.env, then click Resume sending",
+            )
         return {"error": str(exc)}
     with db.new_session() as session:
         check_bounce_rate(session)
@@ -192,23 +214,37 @@ def step_send(deps: Deps) -> dict:
     s = mailer.status
     with db.new_session() as session:
         if s.auth_failed:
-            pause(session, SEND_PAUSED, "Gmail refused the login (SMTP)", "Sending stopped",
-                  "Check GMAIL_APP_PASSWORD in backend/.env, then click Resume sending")
+            pause(
+                session,
+                SEND_PAUSED,
+                "Gmail refused the login (SMTP)",
+                "Sending stopped",
+                "Check GMAIL_APP_PASSWORD in backend/.env, then click Resume sending",
+            )
         check_bounce_rate(session)
-    return {"sent": s.sent, "followups_sent": s.followups_sent, "bounced": s.bounced,
-            "skipped": len(s.skipped), "stopped_reason": s.stopped_reason,
-            "dry_run": settings.DRY_RUN}
+    return {
+        "sent": s.sent,
+        "followups_sent": s.followups_sent,
+        "bounced": s.bounced,
+        "skipped": len(s.skipped),
+        "stopped_reason": s.stopped_reason,
+        "dry_run": settings.DRY_RUN,
+    }
 
 
 def check_bounce_rate(session: Session) -> bool:
     """Pause sending if too many emails bounced in the last 24 h. True = paused now."""
     rate, bounced, sent = mailer.bounce_rate(session)
     if bounced and rate > settings.MAX_BOUNCE_RATE:
-        pause(session, SEND_PAUSED,
-              f"Bounce rate {rate:.0%} ({bounced} bounced of {sent} sent in 24 h, "
-              f"limit {settings.MAX_BOUNCE_RATE:.0%})",
-              "Sending stopped", "Too many bad addresses hurt your Gmail reputation. "
-              "Check the bounced jobs, then click Resume sending")
+        pause(
+            session,
+            SEND_PAUSED,
+            f"Bounce rate {rate:.0%} ({bounced} bounced of {sent} sent in 24 h, "
+            f"limit {settings.MAX_BOUNCE_RATE:.0%})",
+            "Sending stopped",
+            "Too many bad addresses hurt your Gmail reputation. "
+            "Check the bounced jobs, then click Resume sending",
+        )
         return True
     return False
 
@@ -228,8 +264,13 @@ def run_cycle(trigger: str = "schedule", deps: Deps | None = None) -> int | None
             session.add(run)
             session.commit()
             run_id = run.id
-        log.info("=== Cycle %s started (%s) DRY_RUN=%s AUTO_SEND=%s",
-                 run_id, trigger, settings.DRY_RUN, settings.AUTO_SEND)
+        log.info(
+            "=== Cycle %s started (%s) DRY_RUN=%s AUTO_SEND=%s",
+            run_id,
+            trigger,
+            settings.DRY_RUN,
+            settings.AUTO_SEND,
+        )
         results, errors = {}, []
         for name, step in STEPS:
             started = time.monotonic()
@@ -244,7 +285,7 @@ def run_cycle(trigger: str = "schedule", deps: Deps | None = None) -> int | None
             log.info("Step %-7s %s", name, results[name])
         with db.new_session() as session:
             run = session.get(AutomationRun, run_id)
-            run.finished_at = datetime.now(timezone.utc)
+            run.finished_at = datetime.now(UTC)
             run.ok = not errors
             run.results = json.dumps(results, default=str)
             run.error = " | ".join(errors)[:1000] or None
@@ -258,26 +299,37 @@ def run_cycle(trigger: str = "schedule", deps: Deps | None = None) -> int | None
 
 # ---------- daily summary ----------
 
+
 def daily_summary() -> dict:
     start = mailer.start_of_today()
     with db.new_session() as session:
         summary = {
-            "posts_found": session.exec(select(func.count()).select_from(RawPost)
-                                        .where(RawPost.scraped_at >= start)).one(),
+            "posts_found": session.exec(
+                select(func.count()).select_from(RawPost).where(RawPost.scraped_at >= start)
+            ).one(),
             "emails_sent": mailer.sent_today(session),
-            "replies": session.exec(select(func.count()).select_from(Reply).where(
-                Reply.received_at >= start, Reply.label.not_in(["auto_reply", "bounce"]))).one(),
-            "interviews": session.exec(select(func.count()).select_from(Reply).where(
-                Reply.received_at >= start, Reply.label == "interview")).one(),
+            "replies": session.exec(
+                select(func.count())
+                .select_from(Reply)
+                .where(Reply.received_at >= start, Reply.label.not_in(["auto_reply", "bounce"]))
+            ).one(),
+            "interviews": session.exec(
+                select(func.count())
+                .select_from(Reply)
+                .where(Reply.received_at >= start, Reply.label == "interview")
+            ).one(),
         }
     dry = " (dry run)" if settings.DRY_RUN else ""
-    notify.notify("Job Agent daily summary",
-                  f"Posts found: {summary['posts_found']}\nEmails sent{dry}: {summary['emails_sent']}\n"
-                  f"Replies: {summary['replies']}\nInterviews: {summary['interviews']}")
+    notify.notify(
+        "Job Agent daily summary",
+        f"Posts found: {summary['posts_found']}\nEmails sent{dry}: {summary['emails_sent']}\n"
+        f"Replies: {summary['replies']}\nInterviews: {summary['interviews']}",
+    )
     return summary
 
 
 # ---------- the scheduler ----------
+
 
 def _scheduled_cycle() -> None:
     try:
@@ -289,11 +341,11 @@ def _scheduled_cycle() -> None:
 def start_scheduler() -> None:
     """Called once when the backend starts. Jobs start paused if the switch is off."""
     global scheduler
-    scheduler = BackgroundScheduler(job_defaults={"coalesce": True, "max_instances": 1,
-                                                  "misfire_grace_time": 600})
+    scheduler = BackgroundScheduler(
+        job_defaults={"coalesce": True, "max_instances": 1, "misfire_grace_time": 600}
+    )
     scheduler.add_job(_scheduled_cycle, IntervalTrigger(hours=settings.SCHEDULE_HOURS), id=CYCLE_JOB)
-    scheduler.add_job(daily_summary, CronTrigger(hour=settings.DAILY_SUMMARY_HOUR, minute=0),
-                      id=SUMMARY_JOB)
+    scheduler.add_job(daily_summary, CronTrigger(hour=settings.DAILY_SUMMARY_HOUR, minute=0), id=SUMMARY_JOB)
     scheduler.start()
     with db.new_session() as session:
         _apply_switch(get_state(session, ENABLED) == "true")
@@ -350,9 +402,18 @@ def get_status(session: Session) -> dict:
         "dry_run": settings.DRY_RUN,
         "scrape_paused": get_state(session, SCRAPE_PAUSED),
         "send_paused": get_state(session, SEND_PAUSED),
-        "runs": [{"id": r.id, "trigger": r.trigger, "started_at": r.started_at,
-                  "finished_at": r.finished_at, "ok": r.ok, "error": r.error,
-                  "results": json.loads(r.results or "{}")} for r in runs],
+        "runs": [
+            {
+                "id": r.id,
+                "trigger": r.trigger,
+                "started_at": r.started_at,
+                "finished_at": r.finished_at,
+                "ok": r.ok,
+                "error": r.error,
+                "results": json.loads(r.results or "{}"),
+            }
+            for r in runs
+        ],
         "notifications": list(reversed(notify.recent)),
     }
 

@@ -12,6 +12,7 @@ Rules:
   3. The Host header must be localhost (blocks "DNS rebinding" tricks), via
      TrustedHostMiddleware in main.py.
 """
+
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 

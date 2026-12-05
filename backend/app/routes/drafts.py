@@ -1,8 +1,9 @@
 """AI drafting routes: draft one job, draft a batch, edit a draft, approve a job."""
+
 import logging
 import threading
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from sqlmodel import Session, select
@@ -38,8 +39,9 @@ def draft_job(job_id: int, session: Session = Depends(db.get_session)):
     except PIPELINE_ERRORS as exc:
         session.rollback()
         raise _http_error(exc)
-    return PipelineOut(job=result.job, rejected=result.rejected, v1=result.v1,
-                       v2=result.v2, feedback=result.feedback)
+    return PipelineOut(
+        job=result.job, rejected=result.rejected, v1=result.v1, v2=result.v2, feedback=result.feedback
+    )
 
 
 @router.put("/drafts/{draft_id}", response_model=DraftEditResult)
@@ -71,10 +73,11 @@ def approve_job(job_id: int, session: Session = Depends(db.get_session)):
     """Human in the loop: only approved jobs are ever sent."""
     job = get_job_or_404(session, job_id)
     if job.status not in (JobStatus.drafted, JobStatus.needs_review, JobStatus.approved):
-        raise HTTPException(status.HTTP_409_CONFLICT,
-                            detail=f"Only drafted jobs can be approved (this one is {job.status.value})")
-    v2 = session.exec(select(EmailDraft).where(EmailDraft.job_id == job_id,
-                                               EmailDraft.version == 2)).first()
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            detail=f"Only drafted jobs can be approved (this one is {job.status.value})",
+        )
+    v2 = session.exec(select(EmailDraft).where(EmailDraft.job_id == job_id, EmailDraft.version == 2)).first()
     if v2 is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="No V2 draft to approve. Draft it first.")
     job.status = JobStatus.approved
@@ -85,6 +88,7 @@ def approve_job(job_id: int, session: Session = Depends(db.get_session)):
 
 
 # ---------- batch drafting in the background ----------
+
 
 @dataclass
 class BatchStatus:
@@ -128,21 +132,25 @@ def run_batch(job_ids: list[int]) -> None:
     finally:
         batch_status.running = False
         batch_status.current_job_id = None
-        batch_status.finished_at = datetime.now(timezone.utc)
+        batch_status.finished_at = datetime.now(UTC)
 
 
 @router.post("/drafts/batch")
-def draft_batch(body: BatchRequest, background: BackgroundTasks,
-                session: Session = Depends(db.get_session)):
+def draft_batch(body: BatchRequest, background: BackgroundTasks, session: Session = Depends(db.get_session)):
     """Draft the newest N "new" jobs in the background."""
     global batch_status
-    job_ids = session.exec(select(Job.id).where(Job.status == JobStatus.new)
-                           .order_by(Job.created_at.desc(), Job.id.desc()).limit(body.limit)).all()
+    job_ids = session.exec(
+        select(Job.id)
+        .where(Job.status == JobStatus.new)
+        .order_by(Job.created_at.desc(), Job.id.desc())
+        .limit(body.limit)
+    ).all()
     with _lock:
         if batch_status.running:
             raise HTTPException(status.HTTP_409_CONFLICT, detail="A batch is already running")
-        batch_status = BatchStatus(running=bool(job_ids), total=len(job_ids),
-                                   started_at=datetime.now(timezone.utc))
+        batch_status = BatchStatus(
+            running=bool(job_ids), total=len(job_ids), started_at=datetime.now(UTC)
+        )
     if job_ids:
         background.add_task(run_batch, list(job_ids))
     return {"started": bool(job_ids), "job_ids": job_ids}
@@ -156,15 +164,28 @@ def draft_batch_status():
 @router.get("/drafts/recent")
 def recent_drafts(limit: int = Query(default=10, ge=1, le=50), session: Session = Depends(db.get_session)):
     """The latest drafts: who wrote them, who reviewed them, score and tokens (Dashboard)."""
-    v2s = session.exec(select(EmailDraft).where(EmailDraft.version == 2)
-                       .order_by(EmailDraft.id.desc()).limit(limit)).all()
+    v2s = session.exec(
+        select(EmailDraft).where(EmailDraft.version == 2).order_by(EmailDraft.id.desc()).limit(limit)
+    ).all()
     job_ids = [d.job_id for d in v2s]
     jobs = {j.id: j for j in session.exec(select(Job).where(Job.id.in_(job_ids))).all()}
-    v1s = {d.job_id: d for d in session.exec(select(EmailDraft).where(
-        EmailDraft.version == 1, EmailDraft.job_id.in_(job_ids))).all()}
-    return [{"job_id": d.job_id, "role": jobs[d.job_id].role if d.job_id in jobs else None,
-             "company": jobs[d.job_id].company if d.job_id in jobs else None,
-             "status": jobs[d.job_id].status if d.job_id in jobs else None,
-             "written_by": v1s[d.job_id].model_used if d.job_id in v1s else None,
-             "reviewed_by": d.model_used, "score": d.reviewer_score, "tokens": d.tokens_used,
-             "created_at": d.created_at} for d in v2s]
+    v1s = {
+        d.job_id: d
+        for d in session.exec(
+            select(EmailDraft).where(EmailDraft.version == 1, EmailDraft.job_id.in_(job_ids))
+        ).all()
+    }
+    return [
+        {
+            "job_id": d.job_id,
+            "role": jobs[d.job_id].role if d.job_id in jobs else None,
+            "company": jobs[d.job_id].company if d.job_id in jobs else None,
+            "status": jobs[d.job_id].status if d.job_id in jobs else None,
+            "written_by": v1s[d.job_id].model_used if d.job_id in v1s else None,
+            "reviewed_by": d.model_used,
+            "score": d.reviewer_score,
+            "tokens": d.tokens_used,
+            "created_at": d.created_at,
+        }
+        for d in v2s
+    ]

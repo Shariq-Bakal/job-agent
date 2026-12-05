@@ -2,14 +2,15 @@
 
 Think of them as the "contract" of the API: what the frontend may send
 and what it gets back."""
+
 from typing import Literal
 
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
-from app.models import Application, ApplicationStatus, EmailDraft, Job, JobStatus, RawPost, Reply
-
+from app.models import Application, EmailDraft, Job, RawPost, Reply
 
 # ---------- jobs ----------
+
 
 class JobCreate(BaseModel):
     email: EmailStr
@@ -43,6 +44,7 @@ class JobDetail(BaseModel):
 
 
 # ---------- drafts ----------
+
 
 class DraftEdit(BaseModel):
     subject: str = Field(min_length=3, max_length=200)
@@ -78,6 +80,7 @@ class BatchRequest(BaseModel):
 
 # ---------- applications ----------
 
+
 class ApplicationUpdate(BaseModel):
     # "dry_run" is set only by the sender, never by hand.
     status: Literal["sent", "replied", "interview", "rejected", "bounced"] | None = None
@@ -98,6 +101,7 @@ class ApplicationList(BaseModel):
 
 
 # ---------- automation + replies ----------
+
 
 class EnableRequest(BaseModel):
     enabled: bool
@@ -120,7 +124,7 @@ class ReplyEdit(BaseModel):
 class ReplyOut(BaseModel):
     reply: Reply
     problems: list[str]
-    to_email: str            # the recruiter we wrote to
+    to_email: str  # the recruiter we wrote to
     role: str | None
     company: str | None
 

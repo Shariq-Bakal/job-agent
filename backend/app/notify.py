@@ -5,13 +5,14 @@
 Every message is also logged and kept in a short list the Dashboard shows.
 A failing notification never breaks the run that sent it.
 """
+
 import json
 import logging
 import shutil
 import subprocess
 import urllib.request
 from collections import deque
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from app.config import settings
 
@@ -28,8 +29,9 @@ def notify(title: str, text: str) -> str:
         channel = "telegram" if _telegram(f"{title}\n{text}") else "log"
     elif settings.DESKTOP_NOTIFICATIONS:
         channel = "desktop" if _desktop(title, text) else "log"
-    recent.append({"at": datetime.now(timezone.utc).isoformat(), "title": title,
-                   "text": text, "channel": channel})
+    recent.append(
+        {"at": datetime.now(UTC).isoformat(), "title": title, "text": text, "channel": channel}
+    )
     return channel
 
 
@@ -49,8 +51,12 @@ def _desktop(title: str, text: str) -> bool:
     if not shutil.which("notify-send"):
         return False
     try:
-        subprocess.run(["notify-send", "--app-name=Job Agent", title, text[:500]],
-                       timeout=5, check=False, capture_output=True)
+        subprocess.run(
+            ["notify-send", "--app-name=Job Agent", title, text[:500]],
+            timeout=5,
+            check=False,
+            capture_output=True,
+        )
         return True
     except (OSError, subprocess.SubprocessError) as exc:
         log.warning("Desktop notification failed: %s", type(exc).__name__)

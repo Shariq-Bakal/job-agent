@@ -1,4 +1,5 @@
 """Database engine and session dependency."""
+
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -91,4 +92,3 @@ def get_session() -> Iterator[Session]:
     """FastAPI dependency: one session per request, closed afterwards."""
     with new_session() as session:
         yield session
-

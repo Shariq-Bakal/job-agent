@@ -1,4 +1,5 @@
 """Numbers for the dashboard cards."""
+
 from fastapi import APIRouter, Depends
 from sqlmodel import Session, func, select
 
@@ -15,8 +16,7 @@ def stats(session: Session = Depends(db.get_session)):
     rows = session.exec(select(Job.status, func.count()).group_by(Job.status)).all()
     by_status = {s.value: 0 for s in JobStatus}
     by_status.update({s.value if hasattr(s, "value") else s: n for s, n in rows})
-    followups = session.exec(select(func.count()).select_from(Application)
-                             .where(*follow_up_filter())).one()
+    followups = session.exec(select(func.count()).select_from(Application).where(*follow_up_filter())).one()
     sent_today = mailer.sent_today(session)
     return {
         "jobs_by_status": by_status,

@@ -26,9 +26,18 @@ export default function RepliesPage() {
   useEffect(() => {
     let cancelled = false;
     getReplies(page, LIMIT)
-      .then((d) => { if (!cancelled) { setResult({ key, data: d }); setError(null); } })
-      .catch((e) => { if (!cancelled) setError(e.message); });
-    return () => { cancelled = true; };
+      .then((d) => {
+        if (!cancelled) {
+          setResult({ key, data: d });
+          setError(null);
+        }
+      })
+      .catch((e) => {
+        if (!cancelled) setError(e.message);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [page, key]);
 
   const data = result?.data;
@@ -39,19 +48,27 @@ export default function RepliesPage() {
     <div className="space-y-4">
       <h1 className="text-2xl font-bold">Replies from recruiters</h1>
       <p className="text-sm text-gray-600">
-        Found automatically in your Gmail inbox. For interviews and questions the AI writes an
-        answer draft from your profile only. Nothing here is sent until you click Send.
+        Found automatically in your Gmail inbox. For interviews and questions the AI writes an answer draft
+        from your profile only. Nothing here is sent until you click Send.
       </p>
       <ErrorBox error={error} onRetry={reload} />
-      {loading && !data ? <Loading /> : data && (
-        <div className={`space-y-4 ${loading ? "opacity-60" : ""}`}>
-          {data.items.length === 0 && <p className="py-6 text-gray-500">No replies yet.</p>}
-          {data.items.map((item) => (
-            <ReplyCard key={`${item.reply.id}-${item.reply.draft_status}`} item={item}
-              onChanged={reload} onError={setError} />
-          ))}
-          <Pagination page={page} limit={LIMIT} total={data.total} onChange={setPage} />
-        </div>
+      {loading && !data ? (
+        <Loading />
+      ) : (
+        data && (
+          <div className={`space-y-4 ${loading ? "opacity-60" : ""}`}>
+            {data.items.length === 0 && <p className="py-6 text-gray-500">No replies yet.</p>}
+            {data.items.map((item) => (
+              <ReplyCard
+                key={`${item.reply.id}-${item.reply.draft_status}`}
+                item={item}
+                onChanged={reload}
+                onError={setError}
+              />
+            ))}
+            <Pagination page={page} limit={LIMIT} total={data.total} onChange={setPage} />
+          </div>
+        )
       )}
     </div>
   );
@@ -87,7 +104,10 @@ function ReplyCard({ item, onChanged, onError }) {
           {reply.label.replaceAll("_", " ")}
         </span>
         <span className="font-mono">{reply.from_email}</span>
-        <span className="text-gray-500">{item.role || ""}{item.company ? ` at ${item.company}` : ""}</span>
+        <span className="text-gray-500">
+          {item.role || ""}
+          {item.company ? ` at ${item.company}` : ""}
+        </span>
         <span className="text-gray-400">{formatTime(reply.received_at)}</span>
       </div>
       <div>
@@ -98,29 +118,53 @@ function ReplyCard({ item, onChanged, onError }) {
       {(reply.draft_body || ["interview", "asks_question", "unknown"].includes(reply.label)) && (
         <div className="space-y-2 border-t pt-3">
           <div className="text-sm font-medium">
-            Your answer {sent && <span className="text-green-700">(sent {formatTime(reply.answered_at)})</span>}
-            {reply.draft_status === "dry_run" && <span className="text-yellow-700"> (dry run: not really sent)</span>}
+            Your answer{" "}
+            {sent && <span className="text-green-700">(sent {formatTime(reply.answered_at)})</span>}
+            {reply.draft_status === "dry_run" && (
+              <span className="text-yellow-700"> (dry run: not really sent)</span>
+            )}
           </div>
-          <input className="w-full rounded border p-2 text-sm" value={subject} disabled={sent}
-            onChange={(e) => setSubject(e.target.value)} />
-          <textarea className="h-40 w-full rounded border p-2 font-mono text-sm" value={body} disabled={sent}
-            onChange={(e) => setBody(e.target.value)} placeholder="Write your answer..." />
+          <input
+            className="w-full rounded border p-2 text-sm"
+            value={subject}
+            disabled={sent}
+            onChange={(e) => setSubject(e.target.value)}
+          />
+          <textarea
+            className="h-40 w-full rounded border p-2 font-mono text-sm"
+            value={body}
+            disabled={sent}
+            onChange={(e) => setBody(e.target.value)}
+            placeholder="Write your answer..."
+          />
           {problems.length > 0 && (
             <ul className="list-disc pl-5 text-sm text-orange-700">
-              {problems.map((p, i) => <li key={i}>{p}</li>)}
+              {problems.map((p, i) => (
+                <li key={i}>{p}</li>
+              ))}
             </ul>
           )}
           {!sent && (
             <div className="flex gap-2">
-              <Button variant="plain" busy={busy === "save"} disabled={!dirty || !body.trim()}
-                onClick={() => act("save", () => editReply(reply.id, subject, body))}>
+              <Button
+                variant="plain"
+                busy={busy === "save"}
+                disabled={!dirty || !body.trim()}
+                onClick={() => act("save", () => editReply(reply.id, subject, body))}
+              >
                 Save edit
               </Button>
-              <Button variant="success" busy={busy === "send"} disabled={dirty || !reply.draft_body}
-                onClick={() => act("send", () => sendReply(reply.id))}>
+              <Button
+                variant="success"
+                busy={busy === "send"}
+                disabled={dirty || !reply.draft_body}
+                onClick={() => act("send", () => sendReply(reply.id))}
+              >
                 Send
               </Button>
-              {dirty && <span className="self-center text-xs text-gray-500">Save your edit before sending.</span>}
+              {dirty && (
+                <span className="self-center text-xs text-gray-500">Save your edit before sending.</span>
+              )}
             </div>
           )}
         </div>

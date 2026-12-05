@@ -1,4 +1,5 @@
 """scripts/send_test_email.py: ONE real email to yourself, never to a recruiter."""
+
 import pytest
 from sqlmodel import select
 
@@ -13,21 +14,37 @@ def real(monkeypatch, tmp_path):
     """DRY_RUN stays TRUE: the script must send anyway (just this one email)."""
     pdf = tmp_path / "resume.pdf"
     pdf.write_bytes(b"%PDF-1.4 fake")
-    for key, value in dict(DRY_RUN=True, GMAIL_ADDRESS="me@gmail.com", GMAIL_APP_PASSWORD="app-pass",
-                           RESUME_PATH=str(pdf), SENDER_NAME="Test Person").items():
+    for key, value in dict(
+        DRY_RUN=True,
+        GMAIL_ADDRESS="me@gmail.com",
+        GMAIL_APP_PASSWORD="app-pass",
+        RESUME_PATH=str(pdf),
+        SENDER_NAME="Test Person",
+    ).items():
         monkeypatch.setattr(mailer.settings, key, value)
     FakeSMTP.instances = []
     return lambda host, port, timeout=None: FakeSMTP(host, port, timeout)
 
 
 def add_job(session, job_id_email="hr@acme.com", score=9.0, status=JobStatus.drafted):
-    job = Job(email=job_id_email, email_domain=job_id_email.split("@")[1], status=status,
-              role="React Developer", company="Acme")
+    job = Job(
+        email=job_id_email,
+        email_domain=job_id_email.split("@")[1],
+        status=status,
+        role="React Developer",
+        company="Acme",
+    )
     session.add(job)
     session.flush()
-    session.add(EmailDraft(job_id=job.id, version=2, subject="Application: React Developer",
-                           body="Hi,\nI have 2+ years of experience.\nResume attached.",
-                           reviewer_score=score))
+    session.add(
+        EmailDraft(
+            job_id=job.id,
+            version=2,
+            subject="Application: React Developer",
+            body="Hi,\nI have 2+ years of experience.\nResume attached.",
+            reviewer_score=score,
+        )
+    )
     session.commit()
     return job
 
@@ -37,7 +54,7 @@ def test_sends_one_real_email_to_me_even_with_dry_run(session, real):
     assert t.send_test("Me.Personal@Gmail.com", confirm=lambda _: "y", smtp_factory=real) == "sent"
     [smtp_conn] = FakeSMTP.instances
     [msg] = smtp_conn.sent
-    assert msg["To"] == "me.personal@gmail.com"                 # never the recruiter
+    assert msg["To"] == "me.personal@gmail.com"  # never the recruiter
     assert msg["Subject"] == "[TEST] Application: React Developer"
     assert "2+ years of experience" in msg.get_body().get_content()
     [pdf] = list(msg.iter_attachments())

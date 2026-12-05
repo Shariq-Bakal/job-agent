@@ -12,18 +12,26 @@ export default function RecentDrafts({ drafts }) {
       <div className="overflow-x-auto">
         <table className="w-full text-left text-sm">
           <thead className="text-gray-500">
-            <tr>{["Job", "Status", "Written by", "Reviewed by", "Score", "Tokens"].map((h) => (
-              <th key={h} className="py-1 pr-3 font-medium">{h}</th>))}</tr>
+            <tr>
+              {["Job", "Status", "Written by", "Reviewed by", "Score", "Tokens"].map((h) => (
+                <th key={h} className="py-1 pr-3 font-medium">
+                  {h}
+                </th>
+              ))}
+            </tr>
           </thead>
           <tbody>
             {drafts.map((d) => (
               <tr key={d.job_id} className="border-t">
                 <td className="py-1 pr-3">
                   <Link href={`/jobs/${d.job_id}`} className="text-blue-700 hover:underline">
-                    {d.role || "Unknown role"}{d.company ? ` · ${d.company}` : ""}
+                    {d.role || "Unknown role"}
+                    {d.company ? ` · ${d.company}` : ""}
                   </Link>
                 </td>
-                <td className="py-1 pr-3"><StatusBadge status={d.status} /></td>
+                <td className="py-1 pr-3">
+                  <StatusBadge status={d.status} />
+                </td>
                 <td className="py-1 pr-3 font-mono text-xs">{model(d.written_by)}</td>
                 <td className="py-1 pr-3 font-mono text-xs">{model(d.reviewed_by)}</td>
                 <td className="py-1 pr-3">{d.score ?? "—"}</td>

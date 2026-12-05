@@ -1,4 +1,5 @@
 """Dashboard controls for the scheduler: status, on/off, Run now, resume after a safety stop."""
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlmodel import Session
 

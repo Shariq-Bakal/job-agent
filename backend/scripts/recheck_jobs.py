@@ -17,6 +17,7 @@ passes is set back to "new" so it goes through the AI check when it is drafted. 
 restored: jobs the old scripts already emailed, jobs you rejected, jobs the AI rejected,
 and anything whose email is already contacted.
 """
+
 import logging
 import re
 import sys
@@ -36,6 +37,7 @@ STATUSES = [JobStatus.new, JobStatus.drafted, JobStatus.needs_review, JobStatus.
 @dataclass
 class Row:
     """A plain copy of the job for the report (safe after the session closes)."""
+
     id: int
     status: str
     role: str | None
@@ -77,7 +79,7 @@ def recheck(use_ai: bool = True, ids: list[int] | None = None) -> dict:
                     session.refresh(job)
                     not_checked.append((Row.of(job), str(exc)))
                     if isinstance(exc, llm.LLMExhaustedError):
-                        use_ai = False   # every model is out for today: the rest get rules only
+                        use_ai = False  # every model is out for today: the rest get rules only
                     kept.append(Row.of(job))
                     continue
             if reason:
@@ -98,8 +100,12 @@ def recheck_location(use_ai: bool = True) -> dict:
     Passing jobs go back to "new"; the rest keep their status with the new reason."""
     restored, still = [], Counter()
     with db.new_session() as session:
-        query = select(Job).where(Job.status == JobStatus.rejected).where(
-            or_(*[Job.reject_reason.like(r) for r in LOCATION_REASONS])).order_by(Job.id)
+        query = (
+            select(Job)
+            .where(Job.status == JobStatus.rejected)
+            .where(or_(*[Job.reject_reason.like(r) for r in LOCATION_REASONS]))
+            .order_by(Job.id)
+        )
         jobs = session.exec(query).all()
         for job in jobs:
             raw = session.get(RawPost, job.raw_post_id) if job.raw_post_id else None
@@ -132,14 +138,18 @@ def recheck_location(use_ai: bool = True) -> dict:
 
 def main_location() -> None:
     r = recheck_location()
-    print(f"Re-checked {r['checked']} job(s) rejected for location: restored {len(r['restored'])}, "
-          f"still rejected {r['checked'] - len(r['restored'])}\n")
+    print(
+        f"Re-checked {r['checked']} job(s) rejected for location: restored {len(r['restored'])}, "
+        f"still rejected {r['checked'] - len(r['restored'])}\n"
+    )
     print("Still rejected, by reason:")
     for reason, n in r["still"].most_common():
         print(f"  {n:>3}  {reason}")
     print("\nRestored to 'new':")
     for j, before in r["restored"]:
-        print(f"  #{j.id:<4} {j.role or '?'} | {j.company or '?'} | {j.location or '?'}   (was: {before[:70]})")
+        print(
+            f"  #{j.id:<4} {j.role or '?'} | {j.company or '?'} | {j.location or '?'}   (was: {before[:70]})"
+        )
 
 
 # Rejections that a rules-only re-check must never undo.
@@ -174,15 +184,19 @@ def recheck_rejected() -> dict:
 
 def main_rejected() -> None:
     r = recheck_rejected()
-    print(f"Re-checked {r['checked']} rule-rejected job(s) (rules only): "
-          f"restored {len(r['restored'])}, still rejected {r['checked'] - len(r['restored'])}\n")
+    print(
+        f"Re-checked {r['checked']} rule-rejected job(s) (rules only): "
+        f"restored {len(r['restored'])}, still rejected {r['checked'] - len(r['restored'])}\n"
+    )
     print("Still rejected, by reason:")
     for reason, n in r["still"].most_common():
         print(f"  {n:>3}  {reason}")
     print("\nRestored to 'new' (please check these):")
     for j, before in r["restored"]:
-        print(f"  #{j.id:<4} {j.role or '(no title yet)'} | {j.company or '?'} | {j.location or '?'}"
-              f"   (was: {before})")
+        print(
+            f"  #{j.id:<4} {j.role or '(no title yet)'} | {j.company or '?'} | {j.location or '?'}"
+            f"   (was: {before})"
+        )
 
 
 def main() -> None:
@@ -205,8 +219,10 @@ def main() -> None:
         print(f"  #{j.id:<4} {j.reject_reason.removeprefix('recheck: ')[:110]}")
     print("\nKept jobs (please check these):")
     for j in r["kept"]:
-        print(f"  #{j.id:<4} [{j.status}] {j.role or '(no title yet)'} | {j.company or '?'} | {j.location or '?'}")
-    for j, why in r["not_checked"]:  # noqa: B007
+        print(
+            f"  #{j.id:<4} [{j.status}] {j.role or '(no title yet)'} | {j.company or '?'} | {j.location or '?'}"
+        )
+    for j, why in r["not_checked"]:
         print(f"  NOTE #{j.id}: AI check skipped ({why[:100]})")
 
 

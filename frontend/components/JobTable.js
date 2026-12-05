@@ -12,20 +12,27 @@ export default function JobTable({ jobs }) {
         <thead className="bg-gray-50 text-gray-600">
           <tr>
             {["Email", "Role", "Company", "Tech", "Years", "Status", "Reject reason"].map((h) => (
-              <th key={h} className="px-3 py-2 font-medium">{h}</th>
+              <th key={h} className="px-3 py-2 font-medium">
+                {h}
+              </th>
             ))}
           </tr>
         </thead>
         <tbody>
           {jobs.map((job) => (
-            <tr key={job.id} onClick={() => router.push(`/jobs/${job.id}`)}
-              className="cursor-pointer border-t hover:bg-blue-50">
+            <tr
+              key={job.id}
+              onClick={() => router.push(`/jobs/${job.id}`)}
+              className="cursor-pointer border-t hover:bg-blue-50"
+            >
               <td className="px-3 py-2 font-mono text-xs">{job.email}</td>
               <td className="px-3 py-2">{job.role || "–"}</td>
               <td className="px-3 py-2">{job.company || "–"}</td>
               <td className="px-3 py-2 text-xs">{job.technology || "–"}</td>
               <td className="px-3 py-2">{job.min_years ?? "–"}</td>
-              <td className="px-3 py-2"><StatusBadge status={job.status} /></td>
+              <td className="px-3 py-2">
+                <StatusBadge status={job.status} />
+              </td>
               <td className="px-3 py-2 text-xs text-gray-500">{job.reject_reason || ""}</td>
             </tr>
           ))}

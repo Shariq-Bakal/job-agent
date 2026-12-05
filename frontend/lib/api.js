@@ -44,7 +44,8 @@ export const getJob = (id) => api(`/jobs/${id}`);
 export const updateJob = (id, changes) => api(`/jobs/${id}`, { method: "PATCH", body: changes });
 export const draftJob = (id) => api(`/jobs/${id}/draft`, { method: "POST" });
 export const approveJob = (id) => api(`/jobs/${id}/approve`, { method: "POST" });
-export const editDraft = (id, subject, body) => api(`/drafts/${id}`, { method: "PUT", body: { subject, body } });
+export const editDraft = (id, subject, body) =>
+  api(`/drafts/${id}`, { method: "PUT", body: { subject, body } });
 
 export const startScrape = () => api("/scrape", { method: "POST" });
 export const getScrapeStatus = () => api("/scrape/status");
@@ -66,7 +67,8 @@ export const runAutomationNow = () => api("/automation/run-now", { method: "POST
 export const resumeAutomation = (what) => api("/automation/resume", { method: "POST", body: { what } });
 
 export const getReplies = (page, limit = 20) => api(`/replies?page=${page}&limit=${limit}`);
-export const editReply = (id, subject, body) => api(`/replies/${id}`, { method: "PUT", body: { subject, body } });
+export const editReply = (id, subject, body) =>
+  api(`/replies/${id}`, { method: "PUT", body: { subject, body } });
 export const sendReply = (id) => api(`/replies/${id}/send`, { method: "POST" });
 export const getUsage = () => api("/usage");
 export const getRecentDrafts = (limit = 10) => api(`/drafts/recent?limit=${limit}`);

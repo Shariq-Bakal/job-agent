@@ -5,30 +5,36 @@ fake LinkedIn post -> scraper.save_posts (filters) -> Job "new"
 -> POST /jobs/{id}/approve -> "approved"
 -> POST /send/queue with DRY_RUN -> Application(dry_run) with follow_up_on = +6 days
 """
+
 from datetime import timedelta
 
 from sqlmodel import select
 
 from app import agent, llm, mailer, scraper
 from app.models import Job, JobStatus
-from tests.fakes import install_llm, CLASSIFY_OK, PROFILE, REVIEW_OK, WRITE_OK
+from tests.fakes import CLASSIFY_OK, PROFILE, REVIEW_OK, WRITE_OK, install_llm
 
 POST = {
-    "author": "Asha Rao", "headline": "Talent Partner at Acme",
+    "author": "Asha Rao",
+    "headline": "Talent Partner at Acme",
     "post_url": "https://www.linkedin.com/feed/update/urn:li:activity:1/",
-    "text": "We are hiring a React Developer at Acme (1-3 years, Remote). "
-            "Send your CV to Careers@Acme.com",
+    "text": "We are hiring a React Developer at Acme (1-3 years, Remote). Send your CV to Careers@Acme.com",
 }
-SEEKER = {"author": "Bob", "headline": "", "post_url": "",
-          "text": "#OpenToWork I'm looking for new opportunities as a React dev, mail bob@gmail.com"}
+SEEKER = {
+    "author": "Bob",
+    "headline": "",
+    "post_url": "",
+    "text": "#OpenToWork I'm looking for new opportunities as a React dev, mail bob@gmail.com",
+}
 
 
 def test_one_job_from_post_to_application(client, session, monkeypatch, tmp_path):
     # --- safety settings for this test: DRY_RUN on, no delays, a fake PDF ---
     pdf = tmp_path / "resume.pdf"
     pdf.write_bytes(b"%PDF-1.4 test")
-    for key, value in dict(DRY_RUN=True, RESUME_PATH=str(pdf), MIN_DELAY_SECONDS=0,
-                           MAX_DELAY_SECONDS=0, FOLLOW_UP_DAYS=6).items():
+    for key, value in dict(
+        DRY_RUN=True, RESUME_PATH=str(pdf), MIN_DELAY_SECONDS=0, MAX_DELAY_SECONDS=0, FOLLOW_UP_DAYS=6
+    ).items():
         monkeypatch.setattr(mailer.settings, key, value)
 
     # --- 1. scraper saves posts; filters decide ---
@@ -44,6 +50,7 @@ def test_one_job_from_post_to_application(client, session, monkeypatch, tmp_path
     def fake_chat_json(provider, system, user, **kwargs):
         calls.append(provider)
         return answers[provider].pop(0)
+
     install_llm(monkeypatch, fake_chat_json)
     monkeypatch.setattr(llm, "model_name", lambda p: f"{p}-test")
     monkeypatch.setattr(agent, "load_profile", lambda: PROFILE)
@@ -75,6 +82,7 @@ def test_one_job_from_post_to_application(client, session, monkeypatch, tmp_path
     assert apps[0]["role"] == "React Developer" and apps[0]["company"] == "Acme"
 
     from datetime import datetime
+
     sent_at = datetime.fromisoformat(application["sent_at"])
     follow_up = datetime.fromisoformat(application["follow_up_on"])
     assert follow_up - sent_at == timedelta(days=6)

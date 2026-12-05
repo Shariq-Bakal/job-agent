@@ -1,17 +1,26 @@
 """The automatic cycle: lock, auto-send quality gate, safety pauses, routes, summary.
 LinkedIn, the AIs, Gmail SMTP and IMAP are all fakes."""
+
 import json
 import smtplib
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlmodel import select
 
 from app import agent, automation, llm, mailer, scraper
-from app.models import (Application, ApplicationStatus, AutomationRun, EmailDraft, Job, JobStatus,
-                        RawPost, Reply)
-from tests.fakes import install_llm, CLASSIFY_OK, PROFILE, REVIEW_OK, WRITE_OK
+from app.models import (
+    Application,
+    ApplicationStatus,
+    AutomationRun,
+    EmailDraft,
+    Job,
+    JobStatus,
+    RawPost,
+    Reply,
+)
+from tests.fakes import CLASSIFY_OK, PROFILE, REVIEW_OK, WRITE_OK, install_llm
 from tests.test_agent import FakeLLM
 from tests.test_mailer import FakeSMTP, approved_job, cfg, factory  # noqa: F401  (cfg = fixture)
 from tests.test_scraper import GOOD, FakeClock, fake_page, mock_playwright
@@ -23,21 +32,36 @@ def no_wait(_seconds):
 
 # ---------- the auto-send quality gate ----------
 
+
 def v2(score=8, model="reviewer:groq:reviewer-model", problems=(), claims=(), fits=True):
-    return EmailDraft(job_id=1, version=2, subject="s", body="b", reviewer_score=score, model_used=model,
-                      reviewer_feedback=json.dumps({"code_check_problems": list(problems),
-                                                    "made_up_claims": list(claims),
-                                                    "job_fits_candidate": fits}))
+    return EmailDraft(
+        job_id=1,
+        version=2,
+        subject="s",
+        body="b",
+        reviewer_score=score,
+        model_used=model,
+        reviewer_feedback=json.dumps(
+            {
+                "code_check_problems": list(problems),
+                "made_up_claims": list(claims),
+                "job_fits_candidate": fits,
+            }
+        ),
+    )
 
 
-@pytest.mark.parametrize("draft, ok, reason", [
-    (v2(), True, None),
-    (v2(score=10), True, None),
-    (v2(score=7), False, "reviewer score 7/10"),
-    (v2(claims=["98 Lighthouse"]), False, "made-up claims: 98 Lighthouse"),
-    (v2(problems=["Numbers not in your profile: 75"]), False, "code checks"),
-    (v2(model="writer-fallback"), False, "not reviewed by the reviewer model"),
-])
+@pytest.mark.parametrize(
+    "draft, ok, reason",
+    [
+        (v2(), True, None),
+        (v2(score=10), True, None),
+        (v2(score=7), False, "reviewer score 7/10"),
+        (v2(claims=["98 Lighthouse"]), False, "made-up claims: 98 Lighthouse"),
+        (v2(problems=["Numbers not in your profile: 75"]), False, "code checks"),
+        (v2(model="writer-fallback"), False, "not reviewed by the reviewer model"),
+    ],
+)
 def test_auto_send_gate(draft, ok, reason):
     passed, reasons = automation.auto_send_decision(draft)
     assert passed is ok
@@ -67,13 +91,17 @@ def test_you_can_approve_a_needs_review_job(client, session):
 
 # ---------- one full cycle, everything faked ----------
 
+
 @pytest.fixture
 def world(monkeypatch, session, cfg, engine):  # noqa: F811
     """AUTO_SEND on, DRY_RUN on, one search, fake LinkedIn page with one good post,
     fake AIs that approve it, Gmail not configured for IMAP (replies step is skipped)."""
     cfg(DRY_RUN=True, GMAIL_ADDRESS="", GMAIL_APP_PASSWORD="")
-    for key, value in {"AUTO_SEND": True, "SCRAPE_SEARCHES": "react hiring",
-                       "MAX_MINUTES_PER_SEARCH": 1}.items():
+    for key, value in {
+        "AUTO_SEND": True,
+        "SCRAPE_SEARCHES": "react hiring",
+        "MAX_MINUTES_PER_SEARCH": 1,
+    }.items():
         monkeypatch.setattr(automation.settings, key, value)
     monkeypatch.setattr(agent, "load_profile", lambda: PROFILE)
     monkeypatch.setattr(llm, "model_name", lambda p: f"{p}-model")
@@ -83,8 +111,13 @@ def world(monkeypatch, session, cfg, engine):  # noqa: F811
     def make(page=None, reviews=(REVIEW_OK,)):
         mock_playwright(monkeypatch, page or fake_page([[GOOD]], url="https://www.linkedin.com/feed/"))
         install_llm(monkeypatch, FakeLLM([CLASSIFY_OK, WRITE_OK] * 3, list(reviews) * 3))
-        return automation.Deps(smtp_factory=factory(), wait=no_wait, scrape_sleep=clock.sleep,
-                               imap_factory=lambda host: pytest.fail("real IMAP connection"))
+        return automation.Deps(
+            smtp_factory=factory(),
+            wait=no_wait,
+            scrape_sleep=clock.sleep,
+            imap_factory=lambda host: pytest.fail("real IMAP connection"),
+        )
+
     return make
 
 
@@ -102,7 +135,7 @@ def test_full_cycle_scrapes_drafts_and_auto_sends_in_dry_run(world, session, cap
     assert results["draft"]["drafted"] == 1 and results["draft"]["auto_approved"] == 1
     assert results["replies"]["skipped"].startswith("GMAIL_ADDRESS")
     assert results["send"]["sent"] == 1 and results["send"]["dry_run"] is True
-    assert FakeSMTP.instances == []                           # DRY_RUN: Gmail never touched
+    assert FakeSMTP.instances == []  # DRY_RUN: Gmail never touched
     app = session.exec(select(Application)).one()
     assert app.status == ApplicationStatus.dry_run and app.message_id
     assert "[DRY RUN] would send to hr@acme.com" in capsys.readouterr().out
@@ -112,7 +145,7 @@ def test_low_score_waits_for_you(world, session):
     automation.run_cycle("manual", world(reviews=[dict(REVIEW_OK, score=6)]))
     job = session.exec(select(Job)).one()
     assert job.status == JobStatus.needs_review
-    assert session.exec(select(Application)).all() == []      # nothing sent
+    assert session.exec(select(Application)).all() == []  # nothing sent
 
 
 def test_auto_send_off_drafts_but_never_sends(world, session, monkeypatch):
@@ -126,8 +159,9 @@ def test_auto_send_off_drafts_but_never_sends(world, session, monkeypatch):
 
 def test_skip_checks_still_apply_in_the_cycle(world, session):
     from app.models import PreviouslyEmailed
+
     deps = world()
-    job = approved_job(session, "old@x.com")       # approved earlier, but the old script emailed it
+    job = approved_job(session, "old@x.com")  # approved earlier, but the old script emailed it
     session.add(PreviouslyEmailed(email="old@x.com"))
     session.commit()
     automation.run_cycle("manual", deps)
@@ -136,11 +170,12 @@ def test_skip_checks_still_apply_in_the_cycle(world, session):
 
 # ---------- the lock + failures ----------
 
+
 def test_only_one_cycle_at_a_time(world, session):
     deps = world()
     assert automation._cycle_lock.acquire()
     try:
-        assert automation.run_cycle("schedule", deps) is None   # skipped, not queued
+        assert automation.run_cycle("schedule", deps) is None  # skipped, not queued
     finally:
         automation._cycle_lock.release()
     assert automation.run_cycle("schedule", deps) is not None
@@ -153,6 +188,7 @@ def test_a_second_thread_is_skipped_while_a_cycle_runs(monkeypatch, engine):
         inside.set()
         release.wait(5)
         return {}
+
     monkeypatch.setattr(automation, "STEPS", [("slow", slow_step)])
     t = threading.Thread(target=automation.run_cycle)
     t.start()
@@ -173,16 +209,18 @@ def test_a_failing_step_is_logged_and_the_next_steps_still_run(monkeypatch, engi
     def fine(deps):
         ran.append("fine")
         return {"ok": 1}
+
     monkeypatch.setattr(automation, "STEPS", [("scrape", broken), ("send", fine)])
     automation.run_cycle("schedule")
     run = last_run(session)
     assert run.ok is False and "scrape: RuntimeError: boom" in run.error
     assert ran == ["fine"]
-    assert not automation._cycle_lock.locked()                  # next run can start
+    assert not automation._cycle_lock.locked()  # next run can start
     assert automation.run_cycle("schedule") is not None
 
 
 # ---------- safety pauses ----------
+
 
 def test_linkedin_login_page_pauses_scraping_and_notifies(world, session, notifications):
     deps = world(page=fake_page([], url="https://www.linkedin.com/checkpoint/challenge"))
@@ -192,7 +230,7 @@ def test_linkedin_login_page_pauses_scraping_and_notifies(world, session, notifi
     automation.run_cycle("schedule", deps)
     results = json.loads(last_run(session).results)
     assert results["scrape"]["skipped"].startswith("scraping is paused")
-    assert len(notifications) == 1                              # told once, not every run
+    assert len(notifications) == 1  # told once, not every run
     automation.resume("scrape")
     assert automation.get_state(session, automation.SCRAPE_PAUSED) is None
 
@@ -209,36 +247,44 @@ def test_gmail_auth_error_pauses_sending_and_notifies(world, session, notificati
 
 
 def add_sent(session, n, bounced=0):
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     for i in range(n):
         job = Job(email=f"r{i}@c{i}.com", email_domain=f"c{i}.com", status=JobStatus.sent)
         session.add(job)
         session.commit()
-        session.add(Application(job_id=job.id, email=job.email, subject="s", sent_at=now,
-                                status=ApplicationStatus.bounced if i < bounced else ApplicationStatus.sent,
-                                bounced_at=now if i < bounced else None))
+        session.add(
+            Application(
+                job_id=job.id,
+                email=job.email,
+                subject="s",
+                sent_at=now,
+                status=ApplicationStatus.bounced if i < bounced else ApplicationStatus.sent,
+                bounced_at=now if i < bounced else None,
+            )
+        )
     session.commit()
 
 
 def test_bounce_rate_above_5_percent_pauses_sending(session, engine, notifications):
-    add_sent(session, 20, bounced=2)            # 10 %
+    add_sent(session, 20, bounced=2)  # 10 %
     assert automation.check_bounce_rate(session) is True
     assert "Bounce rate 10%" in automation.get_state(session, automation.SEND_PAUSED)
     assert notifications[0][0] == "Sending stopped"
 
 
 def test_bounce_rate_at_5_percent_is_fine(session, engine, notifications):
-    add_sent(session, 20, bounced=1)            # exactly 5 %: not above
+    add_sent(session, 20, bounced=1)  # exactly 5 %: not above
     assert automation.check_bounce_rate(session) is False and notifications == []
 
 
 # ---------- limits ----------
 
+
 def test_daily_limit_100_includes_followups(session, cfg, engine):  # noqa: F811
     cfg(DAILY_LIMIT=100)
     add_sent(session, 99)
     app = session.exec(select(Application)).first()
-    app.follow_up_sent_at = datetime.now(timezone.utc)
+    app.follow_up_sent_at = datetime.now(UTC)
     session.add(app)
     session.commit()
     assert mailer.sent_today(session) == 100
@@ -258,6 +304,7 @@ def test_per_domain_limit_still_applies(session, cfg, engine):  # noqa: F811
 
 
 # ---------- dashboard routes + scheduler ----------
+
 
 def test_automation_routes(client, engine, monkeypatch):
     r = client.get("/automation")
@@ -280,7 +327,7 @@ def test_automation_routes(client, engine, monkeypatch):
 def test_scheduler_switch_controls_next_run(engine):
     automation.start_scheduler()
     try:
-        assert automation._next_run(automation.CYCLE_JOB) is None       # off by default
+        assert automation._next_run(automation.CYCLE_JOB) is None  # off by default
         automation.set_enabled(True)
         next_run = automation._next_run(automation.CYCLE_JOB)
         assert next_run is not None
@@ -298,14 +345,21 @@ def test_daily_summary(session, engine, notifications):
     add_sent(session, 3)
     app = session.exec(select(Application)).first()
     for i, label in enumerate(["interview", "asks_question", "auto_reply"]):
-        session.add(Reply(application_id=app.id, message_id=f"<m{i}>", from_email="a@b.com",
-                          subject="s", body="b", label=label))
+        session.add(
+            Reply(
+                application_id=app.id,
+                message_id=f"<m{i}>",
+                from_email="a@b.com",
+                subject="s",
+                body="b",
+                label=label,
+            )
+        )
     session.commit()
     summary = automation.daily_summary()
     assert summary == {"posts_found": 1, "emails_sent": 3, "replies": 2, "interviews": 1}
     assert notifications[0][0] == "Job Agent daily summary"
     assert "Interviews: 1" in notifications[0][1]
-
 
 
 def test_rate_limit_leaves_jobs_for_the_next_run(world, session, monkeypatch):
@@ -318,15 +372,15 @@ def test_rate_limit_leaves_jobs_for_the_next_run(world, session, monkeypatch):
     def rate_limited(role, system, user, **kwargs):
         calls.append(role)
         raise llm.LLMRateLimitError("Groq rate limit (429) for m. It will be tried again in the next run.")
+
     install_llm(monkeypatch, rate_limited)
     automation.run_cycle("schedule", deps)
     results = json.loads(last_run(session).results)
     assert "next run" in results["draft"]["rate_limited"]
-    assert len(calls) == 1                                   # stopped at once, no hammering
+    assert len(calls) == 1  # stopped at once, no hammering
     session.expire_all()
     assert all(j.status == JobStatus.new for j in session.exec(select(Job)).all())
-    assert last_run(session).ok is True                       # not a failure, just "later"
-
+    assert last_run(session).ok is True  # not a failure, just "later"
 
 
 def test_gate_refuses_a_draft_reviewed_by_its_own_writer():
@@ -337,13 +391,19 @@ def test_gate_refuses_a_draft_reviewed_by_its_own_writer():
     assert ok is True
 
 
-
 def test_gate_needs_the_reviewer_to_say_the_job_fits():
     ok, reasons = automation.auto_send_decision(v2(score=10, fits=False))
     assert ok is False and any("doesn't fit" in r for r in reasons)
-    old = EmailDraft(job_id=1, version=2, subject="s", body="b", reviewer_score=10,
-                     model_used="reviewer:groq:x", reviewer_feedback=json.dumps({}))
-    assert automation.auto_send_decision(old)[0] is False   # drafted before this check: never auto
+    old = EmailDraft(
+        job_id=1,
+        version=2,
+        subject="s",
+        body="b",
+        reviewer_score=10,
+        model_used="reviewer:groq:x",
+        reviewer_feedback=json.dumps({}),
+    )
+    assert automation.auto_send_decision(old)[0] is False  # drafted before this check: never auto
 
 
 def test_technical_writer_scored_8_is_not_auto_sent(world, session):

@@ -1,6 +1,7 @@
 """mailer.py + send/applications/stats routes. smtplib is always fake."""
+
 import smtplib
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlmodel import select
@@ -11,6 +12,7 @@ from app.models import Application, ApplicationStatus, EmailDraft, Job, JobStatu
 
 class FakeSMTP:
     """Stands in for smtplib.SMTP. `fail` maps an address to the exception to raise."""
+
     instances = []
 
     def __init__(self, host, port, timeout=None, fail=None, login_error=None):
@@ -46,13 +48,22 @@ def cfg(monkeypatch, tmp_path):
     """Real-send settings with a tiny fake PDF. Each test can override with set()."""
     pdf = tmp_path / "resume.pdf"
     pdf.write_bytes(b"%PDF-1.4 fake")
-    values = dict(DRY_RUN=False, GMAIL_ADDRESS="me@gmail.com", GMAIL_APP_PASSWORD="app-pass",
-                  RESUME_PATH=str(pdf), DAILY_LIMIT=70, PER_DOMAIN_LIMIT=2,
-                  MIN_DELAY_SECONDS=45, MAX_DELAY_SECONDS=120, SENDER_NAME="Test Person")
+    values = dict(
+        DRY_RUN=False,
+        GMAIL_ADDRESS="me@gmail.com",
+        GMAIL_APP_PASSWORD="app-pass",
+        RESUME_PATH=str(pdf),
+        DAILY_LIMIT=70,
+        PER_DOMAIN_LIMIT=2,
+        MIN_DELAY_SECONDS=45,
+        MAX_DELAY_SECONDS=120,
+        SENDER_NAME="Test Person",
+    )
 
     def set_(**changes):
         for key, value in {**values, **changes}.items():
             monkeypatch.setattr(mailer.settings, key, value)
+
     set_()
     return set_
 
@@ -80,6 +91,7 @@ def apps(session):
 
 # ---------- build_message ----------
 
+
 def test_build_message_attaches_pdf(tmp_path):
     pdf = tmp_path / "cv.pdf"
     pdf.write_bytes(b"%PDF-1.4")
@@ -94,6 +106,7 @@ def test_build_message_attaches_pdf(tmp_path):
 
 # ---------- sending ----------
 
+
 def test_real_send_uses_one_connection_and_records_followup(session, cfg, engine):
     a = approved_job(session, "a@acme.com")
     approved_job(session, "b@beta.io")
@@ -103,7 +116,7 @@ def test_real_send_uses_one_connection_and_records_followup(session, cfg, engine
 
     assert status.sent == 3 and status.stopped_reason is None
     assert len(FakeSMTP.instances) == 1 and FakeSMTP.instances[0].logins == 1  # ONE login
-    assert len(waits) == 2 and all(45 <= w <= 120 for w in waits)          # delay between, not after
+    assert len(waits) == 2 and all(45 <= w <= 120 for w in waits)  # delay between, not after
     rows = apps(session)
     assert [r.status for r in rows] == [ApplicationStatus.sent] * 3
     gap = rows[0].follow_up_on - rows[0].sent_at
@@ -154,8 +167,14 @@ def test_per_domain_limit_skips_but_not_for_gmail(session, cfg, engine):
 
 def test_never_emails_the_same_address_twice(session, cfg, engine):
     job = approved_job(session, "a@acme.com")
-    session.add(Application(job_id=job.id, email="a@acme.com", subject="old",
-                            sent_at=datetime.now(timezone.utc) - timedelta(days=30)))
+    session.add(
+        Application(
+            job_id=job.id,
+            email="a@acme.com",
+            subject="old",
+            sent_at=datetime.now(UTC) - timedelta(days=30),
+        )
+    )
     session.commit()
     status = run()
     assert status.sent == 0 and status.skipped[0]["reason"] == "already emailed"
@@ -200,6 +219,7 @@ def test_stop_event_stops_the_queue(session, cfg, engine):
 
     def stop_during_delay(seconds):
         mailer.stop_event.set()
+
     assert mailer.try_start()
     mailer.run_queue(smtp_factory=factory(), wait=stop_during_delay)
     assert mailer.status.sent == 1 and mailer.status.stopped_reason == "stopped by you"
@@ -214,12 +234,14 @@ def test_reconnects_once_after_disconnect(cfg):
             if calls["n"] == 1:
                 raise smtplib.SMTPServerDisconnected("bye")
             super().send_message(msg)
+
     m = mailer.Mailer("me@gmail.com", "pw", smtp_factory=lambda h, p, timeout=None: Flaky(h, p))
     m.send(mailer.build_message("a@b.co", "s", "b", mailer.settings.resume_file, "me@gmail.com"))
     assert calls["n"] == 2
 
 
 # ---------- config checks ----------
+
 
 def test_missing_resume_or_password_is_a_clear_400(client, cfg):
     cfg(RESUME_PATH="/nope/cv.pdf")
@@ -239,6 +261,7 @@ def test_docx_resume_is_refused(cfg, tmp_path):
 
 # ---------- routes ----------
 
+
 def test_send_routes_in_dry_run(client, session, cfg):
     cfg(DRY_RUN=True)
     approved_job(session, "a@acme.com")
@@ -252,11 +275,23 @@ def test_send_routes_in_dry_run(client, session, cfg):
 
 def test_applications_followup_filter_and_update(client, session, cfg):
     job = approved_job(session, "a@acme.com", status=JobStatus.sent)
-    now = datetime.now(timezone.utc)
-    due = Application(job_id=job.id, email=job.email, subject="s", sent_at=now - timedelta(days=7),
-                      follow_up_on=now - timedelta(days=1), status=ApplicationStatus.sent)
-    later = Application(job_id=job.id, email="x@y.com", subject="s", sent_at=now,
-                        follow_up_on=now + timedelta(days=6), status=ApplicationStatus.sent)
+    now = datetime.now(UTC)
+    due = Application(
+        job_id=job.id,
+        email=job.email,
+        subject="s",
+        sent_at=now - timedelta(days=7),
+        follow_up_on=now - timedelta(days=1),
+        status=ApplicationStatus.sent,
+    )
+    later = Application(
+        job_id=job.id,
+        email="x@y.com",
+        subject="s",
+        sent_at=now,
+        follow_up_on=now + timedelta(days=6),
+        status=ApplicationStatus.sent,
+    )
     session.add_all([due, later])
     session.commit()
 
@@ -293,6 +328,7 @@ def test_manual_application_status_cannot_be_dry_run(client, session, cfg):
 
 def test_settings_reject_min_delay_above_max():
     from app.config import Settings
+
     with pytest.raises(ValueError, match="MIN_DELAY_SECONDS"):
         Settings(MIN_DELAY_SECONDS=200, MAX_DELAY_SECONDS=100)
 
@@ -315,6 +351,7 @@ def test_job_unapproved_while_queue_runs_is_not_sent(session, cfg, engine):
             job.status = JobStatus.drafted
             other.add(job)
             other.commit()
+
     assert mailer.try_start()
     mailer.run_queue(smtp_factory=factory(), wait=user_reruns_ai_during_delay)
     assert mailer.status.sent == 1

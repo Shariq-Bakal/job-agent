@@ -5,6 +5,7 @@
 
 Only touches jobs that were not sent yet (new, drafted, approved). Safe to run again.
 """
+
 from sqlmodel import Session, func, select
 
 from app import db

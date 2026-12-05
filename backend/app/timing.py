@@ -4,6 +4,7 @@ Adds two response headers:
   X-Process-Time-ms   e.g. 3.41
   X-DB-Queries        e.g. 2   (many queries for one request = an N+1 problem)
 """
+
 import logging
 import time
 from contextvars import ContextVar
@@ -39,13 +40,19 @@ class TimingMiddleware(BaseHTTPMiddleware):
         response.headers["X-Process-Time-ms"] = f"{ms:.2f}"
         response.headers["X-DB-Queries"] = str(counter["queries"])
         if ms > 500:
-            log.warning("Slow request %s %s: %.0f ms, %d queries",
-                        request.method, request.url.path, ms, counter["queries"])
+            log.warning(
+                "Slow request %s %s: %.0f ms, %d queries",
+                request.method,
+                request.url.path,
+                ms,
+                counter["queries"],
+            )
         return response
 
 
 def count_queries():
     """For scripts/tests: `with count_queries() as c: ...; c["queries"]`."""
+
     class _Ctx:
         def __enter__(self):
             self.counter = {"queries": 0}
@@ -54,4 +61,5 @@ def count_queries():
 
         def __exit__(self, *exc):
             _counter.reset(self.token)
+
     return _Ctx()

@@ -8,13 +8,14 @@ Safety rules (all from .env):
   - never email an address twice (including addresses the old scripts emailed)
   - wrong password -> stop now; refused address -> mark bounced; 3 network errors in a row -> stop
 """
+
 import logging
 import random
 import smtplib
 import ssl
 import threading
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
 from email.utils import formataddr, make_msgid
 from pathlib import Path
@@ -40,8 +41,10 @@ class SendConfigError(Exception):
 
 # ---------- building the email ----------
 
-def build_message(to: str, subject: str, body: str, resume_path: Path,
-                  sender: str, sender_name: str = "") -> EmailMessage:
+
+def build_message(
+    to: str, subject: str, body: str, resume_path: Path, sender: str, sender_name: str = ""
+) -> EmailMessage:
     """Plain-text email with the resume attached as a real PDF (application/pdf)."""
     msg = EmailMessage()
     msg["From"] = formataddr((sender_name, sender)) if sender_name else sender
@@ -49,8 +52,9 @@ def build_message(to: str, subject: str, body: str, resume_path: Path,
     msg["Subject"] = one_line(subject)  # a newline in a header = header injection
     msg["Message-ID"] = make_msgid(domain=sender.split("@")[-1] or "localhost")
     msg.set_content(body)
-    msg.add_attachment(resume_path.read_bytes(), maintype="application", subtype="pdf",
-                       filename=resume_path.name)
+    msg.add_attachment(
+        resume_path.read_bytes(), maintype="application", subtype="pdf", filename=resume_path.name
+    )
     return msg
 
 
@@ -71,6 +75,7 @@ def check_config() -> None:
 
 
 # ---------- one reusable SMTP connection ----------
+
 
 class Mailer:
     def __init__(self, address: str, password: str, smtp_factory=smtplib.SMTP):
@@ -104,10 +109,11 @@ class Mailer:
 
 # ---------- limits (all read from the Application table) ----------
 
+
 def start_of_today() -> datetime:
     """Midnight in YOUR timezone (a calendar day), converted to UTC."""
     local_midnight = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
-    return local_midnight.astimezone(timezone.utc)
+    return local_midnight.astimezone(UTC)
 
 
 def counted_statuses() -> list[ApplicationStatus]:
@@ -118,37 +124,54 @@ def counted_statuses() -> list[ApplicationStatus]:
 
 def sent_today(session: Session) -> int:
     """New emails + follow-ups sent today: both count toward DAILY_LIMIT."""
-    new_emails = session.exec(select(func.count()).select_from(Application).where(
-        Application.sent_at >= start_of_today(),
-        Application.status.in_(counted_statuses()))).one()
-    follow_ups = session.exec(select(func.count()).select_from(Application).where(
-        Application.follow_up_sent_at >= start_of_today())).one()
+    new_emails = session.exec(
+        select(func.count())
+        .select_from(Application)
+        .where(Application.sent_at >= start_of_today(), Application.status.in_(counted_statuses()))
+    ).one()
+    follow_ups = session.exec(
+        select(func.count()).select_from(Application).where(Application.follow_up_sent_at >= start_of_today())
+    ).one()
     return new_emails + follow_ups
 
 
 def bounce_rate(session: Session) -> tuple[float, int, int]:
     """(rate, bounced, sent) for the last 24 hours. Bounces arrive by IMAP a bit later
     (bounced_at) or straight away when Gmail refuses the address (status bounced)."""
-    since = datetime.now(timezone.utc) - timedelta(hours=24)
-    sent = session.exec(select(func.count()).select_from(Application).where(
-        Application.sent_at >= since,
-        Application.status != ApplicationStatus.dry_run)).one()
-    bounced = session.exec(select(func.count()).select_from(Application).where(
-        Application.bounced_at >= since)).one()
+    since = datetime.now(UTC) - timedelta(hours=24)
+    sent = session.exec(
+        select(func.count())
+        .select_from(Application)
+        .where(Application.sent_at >= since, Application.status != ApplicationStatus.dry_run)
+    ).one()
+    bounced = session.exec(
+        select(func.count()).select_from(Application).where(Application.bounced_at >= since)
+    ).one()
     total = max(sent, bounced)
     return (bounced / total if total else 0.0), bounced, sent
 
 
 def sent_today_to_domain(session: Session, domain: str) -> int:
-    return session.exec(select(func.count()).select_from(Application).where(
-        Application.sent_at >= start_of_today(),
-        Application.email.like(f"%@{domain}"),
-        Application.status.in_(counted_statuses()))).one()
+    return session.exec(
+        select(func.count())
+        .select_from(Application)
+        .where(
+            Application.sent_at >= start_of_today(),
+            Application.email.like(f"%@{domain}"),
+            Application.status.in_(counted_statuses()),
+        )
+    ).one()
 
 
 def already_emailed(session: Session, email: str) -> bool:
-    return session.exec(select(Application.id).where(
-        Application.email == email, Application.status.in_(counted_statuses()))).first() is not None
+    return (
+        session.exec(
+            select(Application.id).where(
+                Application.email == email, Application.status.in_(counted_statuses())
+            )
+        ).first()
+        is not None
+    )
 
 
 def skip_reason(session: Session, job: Job) -> str | None:
@@ -157,13 +180,16 @@ def skip_reason(session: Session, job: Job) -> str | None:
         return "already emailed by the old script"
     if already_emailed(session, job.email):
         return "already emailed"
-    if job.email_domain not in FREE_MAIL_DOMAINS and \
-            sent_today_to_domain(session, job.email_domain) >= settings.PER_DOMAIN_LIMIT:
+    if (
+        job.email_domain not in FREE_MAIL_DOMAINS
+        and sent_today_to_domain(session, job.email_domain) >= settings.PER_DOMAIN_LIMIT
+    ):
         return f"per-company limit ({settings.PER_DOMAIN_LIMIT}/day) for {job.email_domain}"
     return None
 
 
 # ---------- status shown by GET /send/status ----------
+
 
 @dataclass
 class SendStatus:
@@ -172,10 +198,10 @@ class SendStatus:
     sent: int = 0
     followups_sent: int = 0
     bounced: int = 0
-    skipped: list = field(default_factory=list)   # [{"job_id", "email", "reason"}]
+    skipped: list = field(default_factory=list)  # [{"job_id", "email", "reason"}]
     errors: list = field(default_factory=list)
     stopped_reason: str | None = None
-    auth_failed: bool = False          # Gmail refused the login: the scheduler pauses sending
+    auth_failed: bool = False  # Gmail refused the login: the scheduler pauses sending
     current_email: str | None = None
     started_at: datetime | None = None
     finished_at: datetime | None = None
@@ -192,8 +218,7 @@ def try_start() -> bool:
         if status.running:
             return False
         stop_event.clear()
-        status = SendStatus(running=True, dry_run=settings.DRY_RUN,
-                            started_at=datetime.now(timezone.utc))
+        status = SendStatus(running=True, dry_run=settings.DRY_RUN, started_at=datetime.now(UTC))
         return True
 
 
@@ -208,17 +233,23 @@ def get_status(session: Session) -> dict:
 
 # ---------- the queue ----------
 
+
 def latest_v2(session: Session, job_id: int) -> EmailDraft | None:
-    return session.exec(select(EmailDraft).where(EmailDraft.job_id == job_id, EmailDraft.version == 2)
-                        .order_by(EmailDraft.id.desc())).first()
+    return session.exec(
+        select(EmailDraft)
+        .where(EmailDraft.job_id == job_id, EmailDraft.version == 2)
+        .order_by(EmailDraft.id.desc())
+    ).first()
 
 
-def record(session: Session, job: Job, subject: str, app_status: ApplicationStatus,
-           message_id: str | None = None) -> Application:
+def record(
+    session: Session, job: Job, subject: str, app_status: ApplicationStatus, message_id: str | None = None
+) -> Application:
     """Save an Application row and update the job."""
-    now = datetime.now(timezone.utc)
-    app = Application(job_id=job.id, email=job.email, subject=subject, sent_at=now,
-                      status=app_status, message_id=message_id)
+    now = datetime.now(UTC)
+    app = Application(
+        job_id=job.id, email=job.email, subject=subject, sent_at=now, status=app_status, message_id=message_id
+    )
     if app_status in (ApplicationStatus.sent, ApplicationStatus.dry_run):
         app.follow_up_on = now + timedelta(days=settings.FOLLOW_UP_DAYS)
     if app_status == ApplicationStatus.sent:
@@ -245,8 +276,10 @@ def run_queue(smtp_factory=smtplib.SMTP, wait=None, followups: bool = False) -> 
             _send_all(session, mailer, wait)
             if followups and status.stopped_reason is None:
                 from app import agent, followup  # imported here: followup imports this module
-                followup.send_followups(session, mailer, wait, agent.load_profile(),
-                                        wait_first=(status.sent + status.bounced) > 0)
+
+                followup.send_followups(
+                    session, mailer, wait, agent.load_profile(), wait_first=(status.sent + status.bounced) > 0
+                )
     except Exception as exc:
         log.exception("Send queue crashed")
         status.stopped_reason = status.stopped_reason or f"{type(exc).__name__}: {exc}"
@@ -255,12 +288,11 @@ def run_queue(smtp_factory=smtplib.SMTP, wait=None, followups: bool = False) -> 
             mailer.close()
         status.running = False
         status.current_email = None
-        status.finished_at = datetime.now(timezone.utc)
+        status.finished_at = datetime.now(UTC)
 
 
 def _send_all(session: Session, mailer: Mailer | None, wait) -> None:
-    job_ids = session.exec(select(Job.id).where(Job.status == JobStatus.approved)
-                           .order_by(Job.id)).all()
+    job_ids = session.exec(select(Job.id).where(Job.status == JobStatus.approved).order_by(Job.id)).all()
     network_errors = 0
     for index, job_id in enumerate(job_ids):
         if stop_event.is_set():
@@ -297,13 +329,21 @@ def _send_one(session: Session, job: Job, mailer: Mailer | None) -> str:
 
     status.current_email = job.email
     try:
-        msg = build_message(job.email, draft.subject, draft.body, settings.resume_file,
-                            settings.GMAIL_ADDRESS or "dry-run@localhost", _sender_name())
+        msg = build_message(
+            job.email,
+            draft.subject,
+            draft.body,
+            settings.resume_file,
+            settings.GMAIL_ADDRESS or "dry-run@localhost",
+            _sender_name(),
+        )
     except (ValueError, OSError) as exc:  # bad address/header, or the resume vanished
         return _skip(job, f"could not build the email: {exc}"[:200])
     if mailer is None:  # DRY_RUN
-        print(f"\n[DRY RUN] would send to {job.email}\nSubject: {draft.subject}\n{draft.body}\n"
-              f"Attachment: {settings.resume_file.name} (application/pdf)\n")
+        print(
+            f"\n[DRY RUN] would send to {job.email}\nSubject: {draft.subject}\n{draft.body}\n"
+            f"Attachment: {settings.resume_file.name} (application/pdf)\n"
+        )
         record(session, job, draft.subject, ApplicationStatus.dry_run, msg["Message-ID"])
         status.sent += 1
         return "sent"
@@ -350,6 +390,7 @@ def _sender_name() -> str:
         return settings.SENDER_NAME
     try:
         from app.agent import load_profile
+
         return load_profile().get("name", "")
     except Exception:
         return ""

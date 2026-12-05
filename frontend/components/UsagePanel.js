@@ -24,8 +24,13 @@ export default function UsagePanel({ usage }) {
       )}
       <table className="w-full text-left text-sm">
         <thead className="text-gray-500">
-          <tr>{["Model (in chain order)", "Role", "State", "Until"].map((h) => (
-            <th key={h} className="py-1 pr-3 font-medium">{h}</th>))}</tr>
+          <tr>
+            {["Model (in chain order)", "Role", "State", "Until"].map((h) => (
+              <th key={h} className="py-1 pr-3 font-medium">
+                {h}
+              </th>
+            ))}
+          </tr>
         </thead>
         <tbody>
           {usage.models.map((m) => (
@@ -33,7 +38,11 @@ export default function UsagePanel({ usage }) {
               <td className="py-1 pr-3 font-mono text-xs">{m.spec}</td>
               <td className="py-1 pr-3">{m.roles.join(", ")}</td>
               <td className="py-1 pr-3">
-                <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${STATE_STYLE[m.state] || ""}`}>{m.state}</span>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-xs font-medium ${STATE_STYLE[m.state] || ""}`}
+                >
+                  {m.state}
+                </span>
               </td>
               <td className="py-1 pr-3 text-xs">{m.until ? formatTime(m.until) : ""}</td>
             </tr>
@@ -46,8 +55,13 @@ export default function UsagePanel({ usage }) {
       ) : (
         <table className="w-full text-left text-sm">
           <thead className="text-gray-500">
-            <tr>{["Model", "Requests", "Input", "Output", "Total"].map((h) => (
-              <th key={h} className="py-1 pr-3 font-medium">{h}</th>))}</tr>
+            <tr>
+              {["Model", "Requests", "Input", "Output", "Total"].map((h) => (
+                <th key={h} className="py-1 pr-3 font-medium">
+                  {h}
+                </th>
+              ))}
+            </tr>
           </thead>
           <tbody>
             {usage.today.map((row) => (
@@ -66,7 +80,9 @@ export default function UsagePanel({ usage }) {
         <div className="flex flex-wrap gap-3 text-xs text-gray-600">
           <span className="text-gray-500">Last days:</span>
           {usage.days.map((d) => (
-            <span key={d.day}>{d.day}: <b>{fmt(d.total_tokens)}</b> ({d.requests} calls)</span>
+            <span key={d.day}>
+              {d.day}: <b>{fmt(d.total_tokens)}</b> ({d.requests} calls)
+            </span>
           ))}
         </div>
       )}

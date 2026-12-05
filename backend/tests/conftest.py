@@ -2,10 +2,10 @@ import os
 
 # Point the app at an in-memory DB *before* importing it, so nothing in the
 # test run can touch the real database file.
-os.environ["JOB_AGENT_ENV_FILE"] = ""   # never read backend/.env: no real keys, no personal filters
+os.environ["JOB_AGENT_ENV_FILE"] = ""  # never read backend/.env: no real keys, no personal filters
 os.environ["DATABASE_URL"] = "sqlite://"
 os.environ["DRY_RUN"] = "true"
-os.environ["RUN_SCHEDULER"] = "false"   # no background scheduler inside tests
+os.environ["RUN_SCHEDULER"] = "false"  # no background scheduler inside tests
 os.environ["AUTO_SEND"] = "false"
 
 import pytest
@@ -22,9 +22,7 @@ def engine(monkeypatch):
     # A fresh, empty in-memory database for every test.
     # StaticPool keeps one connection open, otherwise each new connection
     # to "sqlite://" would get its own separate, empty database.
-    test_engine = create_engine(
-        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
-    )
+    test_engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     SQLModel.metadata.create_all(test_engine)
     # Swap the app's engine: routes (get_session) AND background tasks
     # (new_session) now both use the test database.
@@ -49,6 +47,7 @@ def client(engine):
 def fresh_llm_clients(monkeypatch):
     """No API client (or key) cached by one test may leak into the next."""
     from app import llm
+
     monkeypatch.setattr(llm, "_clients", {})
 
 
@@ -66,5 +65,6 @@ def notifications(monkeypatch):
     def record(title, text):
         sent.append((title, text))
         return original(title, text)
+
     monkeypatch.setattr(notify, "notify", record)
     return sent

@@ -1,5 +1,6 @@
 """Database tables (SQLModel = SQLAlchemy table + Pydantic model in one class)."""
-from datetime import datetime, timezone
+
+from datetime import UTC, datetime
 from enum import Enum
 
 from sqlalchemy import Index, UniqueConstraint
@@ -7,7 +8,7 @@ from sqlmodel import Field, SQLModel
 
 
 def utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 class JobStatus(str, Enum):
@@ -23,12 +24,12 @@ class JobStatus(str, Enum):
 
 
 class ApplicationStatus(str, Enum):
-    dry_run = "dry_run"      # DRY_RUN was on: printed, not sent
+    dry_run = "dry_run"  # DRY_RUN was on: printed, not sent
     sent = "sent"
     replied = "replied"
     interview = "interview"
-    rejected = "rejected"    # the company said no
-    bounced = "bounced"      # Gmail refused the address
+    rejected = "rejected"  # the company said no
+    bounced = "bounced"  # Gmail refused the address
 
 
 class RawPost(SQLModel, table=True):
@@ -71,15 +72,15 @@ class EmailDraft(SQLModel, table=True):
     body: str
     reviewer_score: float | None = None
     reviewer_feedback: str | None = None
-    model_used: str | None = None          # "writer:groq:qwen/..." or "reviewer:gemini:..."
-    tokens_used: int | None = None         # V2 only: all AI tokens this draft cost
+    model_used: str | None = None  # "writer:groq:qwen/..." or "reviewer:gemini:..."
+    tokens_used: int | None = None  # V2 only: all AI tokens this draft cost
     created_at: datetime = Field(default_factory=utcnow)
 
 
 class Application(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     job_id: int = Field(foreign_key="job.id", index=True)
-    email: str = Field(index=True)         # "never email the same address twice" check
+    email: str = Field(index=True)  # "never email the same address twice" check
     subject: str
     sent_at: datetime | None = Field(default=None, index=True)  # daily limit check
     follow_up_on: datetime | None = None
@@ -91,14 +92,15 @@ class Application(SQLModel, table=True):
     message_id: str | None = Field(default=None, index=True)
     follow_up_sent_at: datetime | None = Field(default=None, index=True)  # max 1 follow-up
     follow_up_message_id: str | None = Field(default=None, index=True)
-    replied_at: datetime | None = None    # any real reply stops follow-ups
-    bounced_at: datetime | None = None    # for the bounce-rate safety check
+    replied_at: datetime | None = None  # any real reply stops follow-ups
+    bounced_at: datetime | None = None  # for the bounce-rate safety check
 
 
 class PreviouslyEmailed(SQLModel, table=True):
     """Addresses emailed BEFORE this app existed (by the old scripts).
     The mailer never sends to an address in this table.
     Filled once by: python -m scripts.import_old_sent"""
+
     email: str = Field(primary_key=True)  # lowercased; primary key = no duplicates possible
     source: str = "old_script"
     imported_at: datetime = Field(default_factory=utcnow)
@@ -106,47 +108,51 @@ class PreviouslyEmailed(SQLModel, table=True):
 
 class Reply(SQLModel, table=True):
     """An email in your inbox that answers one of our emails (found by IMAP)."""
+
     id: int | None = Field(default=None, primary_key=True)
     application_id: int = Field(foreign_key="application.id", index=True)
-    message_id: str = Field(unique=True)   # the reply's own Message-ID: never processed twice
-    references: str | None = None          # for threading our answer
+    message_id: str = Field(unique=True)  # the reply's own Message-ID: never processed twice
+    references: str | None = None  # for threading our answer
     from_email: str
     subject: str
     body: str
     received_at: datetime = Field(default_factory=utcnow)
-    label: str                              # interview / asks_question / rejected / auto_reply / bounce / unknown
+    label: str  # interview / asks_question / rejected / auto_reply / bounce / unknown
     # Our answer: written by the AI, NEVER sent automatically.
     draft_subject: str | None = None
     draft_body: str | None = None
-    draft_problems: str | None = None       # JSON list from the plain-Python checks
-    draft_status: str = "none"              # none / draft / sent / dry_run
+    draft_problems: str | None = None  # JSON list from the plain-Python checks
+    draft_status: str = "none"  # none / draft / sent / dry_run
     answered_at: datetime | None = None
 
 
 class AutomationRun(SQLModel, table=True):
     """One scheduler run (or a "Run now" click) and what it did."""
+
     id: int | None = Field(default=None, primary_key=True)
-    trigger: str = "schedule"              # schedule / manual
+    trigger: str = "schedule"  # schedule / manual
     started_at: datetime = Field(default_factory=utcnow, index=True)
     finished_at: datetime | None = None
-    ok: bool | None = None                 # None while running
-    results: str = "{}"                    # JSON: what each step did
+    ok: bool | None = None  # None while running
+    results: str = "{}"  # JSON: what each step did
     error: str | None = None
 
 
 class AppState(SQLModel, table=True):
     """Small key/value settings changed from the Dashboard (they survive a restart):
     scheduler on/off, and "paused" reasons set by the safety checks."""
+
     key: str = Field(primary_key=True)
     value: str | None = None
 
 
 class TokenUsage(SQLModel, table=True):
     """AI tokens used per local day and model (one row each), shown on the Dashboard."""
+
     __table_args__ = (UniqueConstraint("day", "model", name="uq_tokenusage_day_model"),)
 
     id: int | None = Field(default=None, primary_key=True)
-    day: str = Field(index=True)            # "2026-12-04" in your local time
+    day: str = Field(index=True)  # "2026-12-04" in your local time
     model: str
     requests: int = 0
     prompt_tokens: int = 0
@@ -156,7 +162,8 @@ class TokenUsage(SQLModel, table=True):
 
 class ModelLimit(SQLModel, table=True):
     """A model that hit its DAILY limit (or no longer exists): skipped until `until`."""
-    spec: str = Field(primary_key=True)    # "groq:qwen/qwen3.8-27b"
+
+    spec: str = Field(primary_key=True)  # "groq:qwen/qwen3.8-27b"
     until: datetime
     reason: str
     updated_at: datetime = Field(default_factory=utcnow)

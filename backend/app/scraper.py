@@ -7,6 +7,7 @@ reads posts, and scrolling the real results container.
 One-time login:   python -m app.scraper --login
 Check the login:  python -m app.scraper --check-login
 """
+
 import argparse
 import logging
 import random
@@ -14,7 +15,7 @@ import shutil
 import threading
 import time
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote, urlparse
 
@@ -101,6 +102,7 @@ class ScraperSetupError(Exception):
 
 # ---------- progress shown by GET /scrape/status ----------
 
+
 @dataclass
 class ScrapeStatus:
     running: bool = False
@@ -112,7 +114,7 @@ class ScrapeStatus:
     rejected: int = 0
     duplicates: int = 0
     error: str | None = None
-    blocked: bool = False   # LinkedIn showed a login / captcha page: the scheduler pauses scraping
+    blocked: bool = False  # LinkedIn showed a login / captcha page: the scheduler pauses scraping
     started_at: datetime | None = None
     finished_at: datetime | None = None
 
@@ -127,8 +129,7 @@ def try_start(total: int) -> bool:
     with _lock:
         if status.running:
             return False
-        status = ScrapeStatus(running=True, searches_total=total,
-                              started_at=datetime.now(timezone.utc))
+        status = ScrapeStatus(running=True, searches_total=total, started_at=datetime.now(UTC))
         return True
 
 
@@ -137,6 +138,7 @@ def get_status() -> dict:
 
 
 # ---------- pure helpers ----------
+
 
 def build_search_url(term: str) -> str:
     """LinkedIn content search: posts from the last 24 h, newest first."""
@@ -159,6 +161,7 @@ def is_logged_out(url: str) -> bool:
 
 # ---------- saving ----------
 
+
 def save_posts(session: Session, posts: list[dict]) -> dict:
     """Store new posts, run the filters, create Jobs. Returns counts.
 
@@ -173,16 +176,24 @@ def save_posts(session: Session, posts: list[dict]) -> dict:
     new_posts = _new_posts(session, posts, counts)
 
     # 1. Insert all new RawPosts together (one flush = batched INSERTs, gives ids).
-    raws = [RawPost(author=p.get("author") or None, headline=p.get("headline") or None,
-                    text=text, post_url=p.get("post_url") or None, text_hash=h)
-            for p, text, h in new_posts]
+    raws = [
+        RawPost(
+            author=p.get("author") or None,
+            headline=p.get("headline") or None,
+            text=text,
+            post_url=p.get("post_url") or None,
+            text_hash=h,
+        )
+        for p, text, h in new_posts
+    ]
     session.add_all(raws)
     session.flush()
     counts["posts_found"] = len(raws)
 
     # 2. Filter every post, then load ALL existing jobs for these emails in ONE query.
-    results = [evaluate_post(r.text, settings, extra_text=f"{r.author or ''} {r.headline or ''}")
-               for r in raws]
+    results = [
+        evaluate_post(r.text, settings, extra_text=f"{r.author or ''} {r.headline or ''}") for r in raws
+    ]
     emails = {r.email for r in results if r.email}
     # The filters are pure functions (no database), so this database check comes right after.
     old = old_script_emails(session, emails)
@@ -198,8 +209,13 @@ def save_posts(session: Session, posts: list[dict]) -> dict:
 
 def reject_old_script(result: FilterResult) -> FilterResult:
     """Same result, but rejected: the old scripts already emailed this address."""
-    return FilterResult(passed=False, reason=OLD_SCRIPT_REASON, email=result.email,
-                        technologies=result.technologies, min_years=result.min_years)
+    return FilterResult(
+        passed=False,
+        reason=OLD_SCRIPT_REASON,
+        email=result.email,
+        technologies=result.technologies,
+        min_years=result.min_years,
+    )
 
 
 def _new_posts(session: Session, posts: list[dict], counts: dict) -> list[tuple]:
@@ -262,8 +278,10 @@ OLD_LAUNCH_ARGS = [
 OLD_VIEWPORT = {"width": 1366, "height": 768}
 # Where Playwright looks for Google Chrome (channel="chrome") on Linux.
 CHROME_PATHS = ("/opt/google/chrome/chrome",)
-NO_CHROME_MSG = ("Google Chrome is not installed (needed for BROWSER_MODE=chrome_profile). "
-                 "Install Chrome, or set BROWSER_MODE=chromium in backend/.env.")
+NO_CHROME_MSG = (
+    "Google Chrome is not installed (needed for BROWSER_MODE=chrome_profile). "
+    "Install Chrome, or set BROWSER_MODE=chromium in backend/.env."
+)
 
 
 def chrome_installed() -> bool:
@@ -310,8 +328,9 @@ def _now() -> float:
     return time.monotonic()  # a function, so tests can replace it
 
 
-def scrape_search(page, term: str, max_seconds: float, idle_seconds: float = 30,
-                  sleep=time.sleep, clock=None) -> list[dict]:
+def scrape_search(
+    page, term: str, max_seconds: float, idle_seconds: float = 30, sleep=time.sleep, clock=None
+) -> list[dict]:
     """Scroll one search and collect posts until time is up or nothing new for idle_seconds."""
     clock = clock or _now
     page.goto(build_search_url(term), wait_until="domcontentloaded", timeout=30000)
@@ -320,7 +339,9 @@ def scrape_search(page, term: str, max_seconds: float, idle_seconds: float = 30,
     start = last_new = clock()
     while clock() - start < max_seconds and clock() - last_new < idle_seconds:
         if is_logged_out(page.url):
-            raise LoggedOutError(f"LinkedIn logged us out (at {page.url}). Run: python -m app.scraper --login")
+            raise LoggedOutError(
+                f"LinkedIn logged us out (at {page.url}). Run: python -m app.scraper --login"
+            )
         page.evaluate(EXPAND_JS)
         for post in page.evaluate(EXTRACT_JS) or []:
             key = text_hash(post.get("text", ""))
@@ -363,7 +384,7 @@ def run_scrape(searches: list[str], max_minutes: float | None = None, sleep=time
     finally:
         status.running = False
         status.current_search = None
-        status.finished_at = datetime.now(timezone.utc)
+        status.finished_at = datetime.now(UTC)
 
 
 def _check_login(page) -> None:
@@ -396,6 +417,7 @@ def _friendly_error(exc: Exception) -> str:
 
 # ---------- one-time manual login ----------
 
+
 def login() -> None:
     """Open a browser window so you can log in to LinkedIn by hand, once."""
     with _start_playwright() as pw:
@@ -427,8 +449,11 @@ def check_login(sleep=time.sleep) -> bool:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="LinkedIn scraper")
     parser.add_argument("--login", action="store_true", help="open a browser to log in once")
-    parser.add_argument("--check-login", action="store_true",
-                        help="open LinkedIn, print 'Logged in' or 'Not logged in', close")
+    parser.add_argument(
+        "--check-login",
+        action="store_true",
+        help="open LinkedIn, print 'Logged in' or 'Not logged in', close",
+    )
     args = parser.parse_args()
     try:
         if args.login:

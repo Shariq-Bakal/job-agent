@@ -1,4 +1,5 @@
 """App settings, loaded from environment variables and backend/.env."""
+
 import os
 from functools import lru_cache
 from pathlib import Path
@@ -53,10 +54,12 @@ class Settings(BaseSettings):
     # its limit resets. The reviewer always skips the model that wrote the draft.
     # Live model lists: https://console.groq.com/docs/models, https://ai.google.dev/gemini-api/docs/models
     GROQ_API_KEY: str = ""
-    GEMINI_API_KEY: str = ""                    # optional: gemini:* models are skipped without it
+    GEMINI_API_KEY: str = ""  # optional: gemini:* models are skipped without it
     WRITER_MODELS: str = "groq:qwen/qwen3.8-27b,groq:openai/gpt-oss-20b,gemini:gemini-3.8-flash"
-    REVIEWER_MODELS: str = ("groq:openai/gpt-oss-120b,gemini:gemini-3.8-flash,"
-                            "groq:openai/gpt-oss-20b,gemini:gemini-3.5-flash-lite")
+    REVIEWER_MODELS: str = (
+        "groq:openai/gpt-oss-120b,gemini:gemini-3.8-flash,"
+        "groq:openai/gpt-oss-20b,gemini:gemini-3.5-flash-lite"
+    )
 
     # Email
     GMAIL_ADDRESS: str = ""
@@ -76,8 +79,10 @@ class Settings(BaseSettings):
     # Words that make a job's location OK. A post naming ANOTHER city/country without one of
     # these is rejected (onsite elsewhere). A post that doesn't say where is left to the AI.
     # Empty = allow everything.
-    ALLOWED_LOCATIONS: str = ("remote,work from home,wfh,srinagar,jammu,kashmir,j&k,"
-                              "bangalore,bengaluru,blr,hyderabad,hyd,secunderabad")
+    ALLOWED_LOCATIONS: str = (
+        "remote,work from home,wfh,srinagar,jammu,kashmir,j&k,"
+        "bangalore,bengaluru,blr,hyderabad,hyd,secunderabad"
+    )
     # My stack: told to the AI relevance check (only jobs whose MAIN skills are these).
     MY_STACK: str = "MERN, React, Node.js, Full Stack, Frontend, Backend, Python, Django, Vue, JavaScript"
 
@@ -98,12 +103,12 @@ class Settings(BaseSettings):
     # Automation (the scheduler in app/automation.py)
     # AUTO_SEND=false: runs still scrape, draft and check replies, but never send by themselves.
     AUTO_SEND: bool = False
-    RUN_SCHEDULER: bool = True          # tests turn this off
+    RUN_SCHEDULER: bool = True  # tests turn this off
     SCHEDULE_HOURS: float = Field(default=2, ge=0.25, le=24)
     MAX_DRAFTS_PER_RUN: int = Field(default=20, ge=0, le=200)  # caps AI cost per run
-    MIN_REVIEW_SCORE: int = Field(default=8, ge=1, le=10)      # reviewer score needed to auto-send
-    MAX_BOUNCE_RATE: float = Field(default=0.05, ge=0, le=1)   # above this (24 h): stop sending
-    DAILY_SUMMARY_HOUR: int = Field(default=21, ge=0, le=23)   # 21 = 9 PM, your local time
+    MIN_REVIEW_SCORE: int = Field(default=8, ge=1, le=10)  # reviewer score needed to auto-send
+    MAX_BOUNCE_RATE: float = Field(default=0.05, ge=0, le=1)  # above this (24 h): stop sending
+    DAILY_SUMMARY_HOUR: int = Field(default=21, ge=0, le=23)  # 21 = 9 PM, your local time
 
     # Reply tracking (Gmail IMAP, same app password as sending)
     IMAP_HOST: str = "imap.gmail.com"
@@ -143,7 +148,7 @@ class Settings(BaseSettings):
         prefix = "sqlite:///"
         url = self.DATABASE_URL
         if url.startswith(prefix) and not url.startswith(prefix + "/") and len(url) > len(prefix):
-            return prefix + str(_resolve(url[len(prefix):]))
+            return prefix + str(_resolve(url[len(prefix) :]))
         return url
 
     # Relative paths in .env are relative to backend/, wherever you start the app from.

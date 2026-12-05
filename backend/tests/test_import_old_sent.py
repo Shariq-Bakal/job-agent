@@ -1,5 +1,6 @@
 """Import of the old scripts' sent lists, and the mailer skipping those addresses.
 Uses temporary JSON files and the in-memory test database, never the real files."""
+
 import json
 
 from sqlmodel import select
@@ -17,7 +18,8 @@ def write_sent(path, emails):
 
 def test_clean_emails_lowercases_trims_and_dedupes():
     emails, invalid = import_old_sent.clean_emails(
-        ["HR@Acme.com", " hr@acme.com ", "hr@acme.com.", "", "not an email", "b@x.io"])
+        ["HR@Acme.com", " hr@acme.com ", "hr@acme.com.", "", "not an email", "b@x.io"]
+    )
     assert emails == ["hr@acme.com", "b@x.io"]
     assert invalid == 2
 
@@ -29,8 +31,8 @@ def test_import_is_safe_to_run_twice(engine, session, tmp_path, capsys):
 
     first = import_old_sent.run([a, b])
     assert first["found"] == 6
-    assert first["imported"] == 3          # hr@acme.com, b@x.io, c@y.dev
-    assert first["skipped"] == 3           # 2 duplicates + 1 blank
+    assert first["imported"] == 3  # hr@acme.com, b@x.io, c@y.dev
+    assert first["skipped"] == 3  # 2 duplicates + 1 blank
     assert "Emails found:    6" in capsys.readouterr().out
 
     second = import_old_sent.run([a, b])
@@ -40,7 +42,7 @@ def test_import_is_safe_to_run_twice(engine, session, tmp_path, capsys):
     rows = session.exec(select(PreviouslyEmailed)).all()
     assert sorted(r.email for r in rows) == ["b@x.io", "c@y.dev", "hr@acme.com"]
     assert {r.source for r in rows} == {"old_script"}
-    assert a.read_text() == before         # the old file is only read
+    assert a.read_text() == before  # the old file is only read
 
 
 def test_missing_file_is_skipped_not_a_crash(engine, tmp_path):
@@ -57,10 +59,11 @@ def test_mailer_skips_addresses_the_old_script_emailed(session, cfg, engine):  #
     status = run()
 
     assert status.sent == 1
-    assert status.skipped == [{"job_id": 1, "email": "hr@acme.com",
-                               "reason": "already emailed by the old script"}]
+    assert status.skipped == [
+        {"job_id": 1, "email": "hr@acme.com", "reason": "already emailed by the old script"}
+    ]
     sent_to = [m["To"] for inst in FakeSMTP.instances for m in inst.sent]
-    assert sent_to == ["new@other.com"]    # never reached Gmail for the old address
+    assert sent_to == ["new@other.com"]  # never reached Gmail for the old address
 
 
 def test_old_script_check_ignores_letter_case(session):
