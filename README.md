@@ -152,7 +152,7 @@ scrape → filters → AI draft + AI review → check Gmail replies → auto-sen
 ## Tests and checks
 
 ```bash
-cd backend && .venv/bin/python -m pytest -q   # 420 tests
+cd backend && .venv/bin/python -m pytest -q   # 443 tests
 cd frontend && npm run lint && npm run build
 ```
 

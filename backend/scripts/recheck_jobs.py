@@ -4,6 +4,7 @@
     cd backend && .venv/bin/python -m scripts.recheck_jobs --no-ai    # rules only (no tokens)
     cd backend && .venv/bin/python -m scripts.recheck_jobs --ids 30,178   # only these jobs
     cd backend && .venv/bin/python -m scripts.recheck_jobs --rejected     # restore wrongly rejected jobs
+    cd backend && .venv/bin/python -m scripts.recheck_jobs --location     # after ALLOWED_LOCATIONS changed
 
 Layer 1: the rule filter (filters.evaluate_post + the AI-extracted role title if known).
 Layer 2: the AI relevance check (agent.classify_post) for jobs that pass layer 1.
@@ -22,7 +23,7 @@ import sys
 from collections import Counter
 from dataclasses import dataclass
 
-from sqlmodel import select
+from sqlmodel import or_, select
 
 from app import agent, db, llm, old_sent
 from app.config import settings
@@ -88,6 +89,59 @@ def recheck(use_ai: bool = True, ids: list[int] | None = None) -> dict:
         return {"checked": len(jobs), "kept": kept, "rejected": rejected, "not_checked": not_checked}
 
 
+LOCATION_REASONS = ("%onsite outside%", "%ai: location%")
+
+
+def recheck_location(use_ai: bool = True) -> dict:
+    """Jobs rejected ONLY because of where they are (rules or AI), checked again with the
+    current ALLOWED_LOCATIONS: rules first, then the AI check (same as drafting would).
+    Passing jobs go back to "new"; the rest keep their status with the new reason."""
+    restored, still = [], Counter()
+    with db.new_session() as session:
+        query = select(Job).where(Job.status == JobStatus.rejected).where(
+            or_(*[Job.reject_reason.like(r) for r in LOCATION_REASONS])).order_by(Job.id)
+        jobs = session.exec(query).all()
+        for job in jobs:
+            raw = session.get(RawPost, job.raw_post_id) if job.raw_post_id else None
+            text = raw.text if raw else ""
+            reason = None if text else "no saved post"
+            if text:
+                result = evaluate_post(text, settings, extra_text=f"{raw.author or ''} {raw.headline or ''}")
+                reason = result.reason or role_problem(text, job.role)
+            if not reason and old_sent.emailed_by_old_script(session, job.email):
+                reason = old_sent.OLD_SCRIPT_REASON
+            if not reason and use_ai:
+                try:
+                    reason = agent.classify_and_check(job, text)
+                except llm.LLMError as exc:
+                    session.rollback()
+                    reason = f"AI check failed, try again later: {exc}"[:200]
+                    use_ai = not isinstance(exc, llm.LLMExhaustedError)
+            if reason:
+                still[category(reason)] += 1
+                session.rollback()
+                continue
+            before = job.reject_reason
+            job.status, job.reject_reason = JobStatus.new, None
+            session.add(job)
+            session.commit()
+            session.refresh(job)
+            restored.append((Row.of(job), before))
+        return {"checked": len(jobs), "restored": restored, "still": still}
+
+
+def main_location() -> None:
+    r = recheck_location()
+    print(f"Re-checked {r['checked']} job(s) rejected for location: restored {len(r['restored'])}, "
+          f"still rejected {r['checked'] - len(r['restored'])}\n")
+    print("Still rejected, by reason:")
+    for reason, n in r["still"].most_common():
+        print(f"  {n:>3}  {reason}")
+    print("\nRestored to 'new':")
+    for j, before in r["restored"]:
+        print(f"  #{j.id:<4} {j.role or '?'} | {j.company or '?'} | {j.location or '?'}   (was: {before[:70]})")
+
+
 # Rejections that a rules-only re-check must never undo.
 KEEP_REJECTED = (old_sent.OLD_SCRIPT_REASON, "rejected by me", "ai:", "recheck:")
 
@@ -136,6 +190,8 @@ def main() -> None:
     db.create_db_and_tables()
     if "--rejected" in sys.argv:
         return main_rejected()
+    if "--location" in sys.argv:
+        return main_location()
     ids = None
     if "--ids" in sys.argv:
         ids = [int(x) for x in sys.argv[sys.argv.index("--ids") + 1].split(",")]

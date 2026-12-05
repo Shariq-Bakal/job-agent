@@ -251,7 +251,7 @@ def location_problem(text: str, allowed: list[str]) -> str | None:
         return None
     for place in OTHER_PLACES:
         if re.search(_word_pattern(place), clean, re.IGNORECASE):
-            return f"onsite outside J&K / not remote: {place}"
+            return f"onsite outside my locations / not remote: {place}"
     return None
 
 

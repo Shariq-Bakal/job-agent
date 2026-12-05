@@ -1351,3 +1351,11 @@ Vue). The fix moves every *decision* out of the model and leaves it only the *wo
   company from the profile; `polish()` adds the internship "join and grow" line if missing.
 Result on the 11 kept jobs: made-up claims went from 3 emails to 0.
 *Interview line:* "Use the LLM for language, not for decisions you can compute."
+
+**Relocation (Bangalore / Hyderabad).** `ALLOWED_LOCATIONS` now includes the two cities, and
+the AI's CANDIDATE line is built from that same setting (`_candidate_line`), so the rule filter
+and the AI can never disagree about where you'll work. `relocation_cities(job, post)` reads the
+AI's location ("Bengaluru (Hybrid)") or the post: a remote option means no relocation talk,
+otherwise `polish()` adds "I am open to relocating to Bangalore." before "Available to join
+immediately.", and `code_checks(..., relocation=False)` fails a remote-job email that mentions
+relocating. `recheck_jobs --location` re-runs rules + AI on jobs rejected only for location.

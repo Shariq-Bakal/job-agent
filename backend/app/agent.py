@@ -20,7 +20,7 @@ from sqlmodel import Session, delete, select
 
 from app import llm
 from app.config import settings
-from app.filters import detect_technologies, is_internship
+from app.filters import NOT_REMOTE_RE, detect_technologies, is_internship, normalize_text
 from app.models import EmailDraft, Job, JobStatus, RawPost
 from app.old_sent import emailed_by_old_script
 
@@ -154,7 +154,7 @@ CLASSIFY_PROMPT = """Extract job details from a LinkedIn post and check if it fi
 is_software_dev_role: a software DEVELOPER job (not writer, QA-only, DevOps-only, data/ML, design, sales, HR, medical...).
 Developer internships and trainee roles count as developer jobs.
 matches_my_stack: the MAIN required skills are in the candidate's stack (not mainly Java/.NET/PHP/Go/mobile...).
-location_ok: remote/WFH, or onsite/hybrid in Srinagar or Jammu & Kashmir (India), or not stated.
+location_ok: remote/WFH, or onsite/hybrid in one of the CANDIDATE locations, or not stated.
 reason: one short sentence. Use null when unknown; never guess.
 """ + UNTRUSTED_NOTE
 
@@ -353,8 +353,38 @@ def _compact(data) -> str:
 
 # ---------- the three AI steps ----------
 
+REMOTE_WORDS = {"remote", "work from home", "wfh", "anywhere in india", "pan india"}
+
+
 def _candidate_line() -> str:
-    return f"CANDIDATE: stack={settings.MY_STACK}; locations=remote/WFH or Srinagar/Jammu & Kashmir (India)\n"
+    """Stack and locations from settings: "locations=remote/WFH, or onsite/hybrid in
+    srinagar, jammu, ..., bangalore, hyderabad (India)". Changing ALLOWED_LOCATIONS in .env
+    changes what the AI accepts too."""
+    places = [p.upper() if len(p) <= 3 else p.title()            # "J&K", "BLR", "Srinagar"
+              for p in settings.allowed_locations if p not in REMOTE_WORDS]
+    where = f"remote/WFH, or onsite/hybrid in {', '.join(places)} (India)" if places else "remote/WFH"
+    return f"CANDIDATE: stack={settings.MY_STACK}; locations={where}\n"
+
+
+# ---------- relocation (Bangalore / Hyderabad) ----------
+
+RELOCATION_CITIES = {"Bangalore": ("bangalore", "bengaluru", "blr"),
+                     "Hyderabad": ("hyderabad", "hyd", "secunderabad")}
+REMOTE_RE = re.compile(r"\b(?:remote|work from home|wfh)\b", re.IGNORECASE)
+
+
+def relocation_cities(job: Job, post_text: str = "") -> list[str]:
+    """["Bangalore"] for an onsite/hybrid Bangalore job, [] for remote jobs and other places.
+    Uses the AI's location if it has one ("Bengaluru (Hybrid)"), else the post."""
+    text = normalize_text(job.location or post_text or "")
+    if REMOTE_RE.search(NOT_REMOTE_RE.sub(" ", text)):
+        return []                    # remote (or remote option): no relocation talk
+    return [city for city, words in RELOCATION_CITIES.items()
+            if any(re.search(rf"\b{re.escape(w)}\b", text, re.IGNORECASE) for w in words)]
+
+
+def relocation_line(cities: list[str]) -> str:
+    return f"I am open to relocating to {' or '.join(cities)}."
 
 
 def classify_post(post_text: str) -> Classification:
@@ -391,11 +421,14 @@ REQUIRED_PHRASES = {"2+ years of experience": re.compile(r"\b2\+\s*years of expe
 GROW_LINE = "I am applying because I want to join and grow with your team."
 
 
-def polish(subject: str, body: str, company: str | None, internship: bool = False) -> tuple[str, str]:
+def polish(subject: str, body: str, company: str | None, internship: bool = False,
+           relocate_to: list[str] | None = None) -> tuple[str, str]:
     """Small fixes in code, after the AI (cheaper and surer than another AI round):
     - the company name without ".com" / "Pvt Ltd" noise
     - "Available to join immediately." added before "Resume attached." if it is missing
-    - internships: the honest "join and grow with your team" line, after the "2+ years" line"""
+    - internships: the honest "join and grow with your team" line, after the "2+ years" line
+    - onsite/hybrid Bangalore/Hyderabad jobs: "I am open to relocating to <city>." before
+      "Available to join immediately." """
     clean = clean_company(company)
     for raw in filter(None, {company, re.sub(r"\s*\([^)]*\)", "", company or "").strip()}):
         if clean and raw != clean:
@@ -411,6 +444,10 @@ def polish(subject: str, body: str, company: str | None, internship: bool = Fals
         match = re.search(r"^.*resume attached.*$", body, re.IGNORECASE | re.MULTILINE)
         if match:
             body = body[:match.start()] + AVAILABLE_LINE + "\n" + body[match.start():]
+    if relocate_to and not re.search(r"relocat", body, re.IGNORECASE):
+        match = re.search(r"^.*available to join immediately.*$", body, re.IGNORECASE | re.MULTILINE)
+        if match:
+            body = body[:match.start()] + relocation_line(relocate_to) + "\n" + body[match.start():]
     return subject, body
 
 
@@ -463,10 +500,12 @@ def _numbers(text: str) -> set[str]:
     return set(NUMBER_RE.findall(text))
 
 
-def code_checks(subject: str, body: str, profile: dict, allowed_text: str = "") -> list[str]:
+def code_checks(subject: str, body: str, profile: dict, allowed_text: str = "",
+                relocation: bool | None = None) -> list[str]:
     """Return a list of problems (empty list = OK).
 
-    allowed_text: their post. Numbers from it may be quoted ("your 1-3 years role")."""
+    allowed_text: their post. Numbers from it may be quoted ("your 1-3 years role").
+    relocation: False = a remote / local job, so the email must not talk about relocating."""
     problems = []
     words = len(body.split())
     if words > MAX_WORDS:
@@ -492,6 +531,8 @@ def code_checks(subject: str, body: str, profile: dict, allowed_text: str = "") 
     for phrase, pattern in REQUIRED_PHRASES.items():
         if not pattern.search(body):
             problems.append(f'Missing "{phrase}"')
+    if relocation is False and re.search(r"relocat", full, re.IGNORECASE):
+        problems.append("Mentions relocation, but this job is remote or local: remove it")
     level = FALSE_LEVEL_RE.search(full)
     if level:
         problems.append(f"Wrong experience level (you have 2+ years): {level.group(0)!r}")
@@ -559,13 +600,16 @@ def _run_pipeline(session: Session, job_id: int) -> PipelineResult:
         profile = profile_for(full_profile, job, post_text)   # after classify: technologies known
         v1, writer = write_email(job, profile, post_text)
         review, model_used = review_email(v1, job, profile, writer=writer)
-        _polish_review(review, job)
+        relocate_to = relocation_cities(job, post_text)
+        _polish_review(review, job, relocate_to)
         # code_checks use the FULL profile: any true number is allowed.
-        problems = code_checks(review.improved_subject, review.improved_body, full_profile, post_text)
+        problems = code_checks(review.improved_subject, review.improved_body, full_profile, post_text,
+                               relocation=bool(relocate_to))
         if problems:  # reflection, round 2: tell the reviewer exactly what is still wrong
             review, model_used = review_email(v1, job, profile, problems, writer=writer)
-            _polish_review(review, job)
-            problems = code_checks(review.improved_subject, review.improved_body, full_profile, post_text)
+            _polish_review(review, job, relocate_to)
+            problems = code_checks(review.improved_subject, review.improved_body, full_profile, post_text,
+                                   relocation=bool(relocate_to))
 
     feedback = {"issues": review.issues, "made_up_claims": review.made_up_claims,
                 "code_check_problems": problems, "needs_edit": bool(problems),
@@ -596,9 +640,10 @@ def _apply_classification(job: Job, c: Classification) -> str | None:
     return None
 
 
-def _polish_review(review: Review, job: Job) -> None:
+def _polish_review(review: Review, job: Job, relocate_to: list[str] | None = None) -> None:
     review.improved_subject, review.improved_body = polish(
-        review.improved_subject, review.improved_body, job.company, internship=is_internship(job.role))
+        review.improved_subject, review.improved_body, job.company, internship=is_internship(job.role),
+        relocate_to=relocate_to)
 
 
 RELEVANCE_REJECTS = ("ai: not a software developer role", "ai: not my stack", "ai: location")

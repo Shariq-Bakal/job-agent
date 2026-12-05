@@ -181,7 +181,7 @@ def test_location():
 
 def test_location_rejection_in_evaluate():
     r = evaluate("We are hiring React developers in Mumbai, hr@acme.com", allowed_locations=["remote"])
-    assert r.reason == "onsite outside J&K / not remote: mumbai"
+    assert r.reason == "onsite outside my locations / not remote: mumbai"
 
 
 # ---------- hash and check order ----------
@@ -288,11 +288,12 @@ def test_mainly_java_post_is_wrong_stack():
     ("Hiring React Developer, work from home. jobs@acme.com", True),
     ("Hiring React Developer in Srinagar (onsite). jobs@acme.com", True),
     ("Hiring React Developer, hybrid, Jammu & Kashmir. jobs@acme.com", True),
-    ("Hiring React Developer, onsite Bangalore. jobs@acme.com", False),
+    ("Hiring React Developer, onsite Chennai. jobs@acme.com", False),
+    ("Hiring React Developer, onsite Bangalore. jobs@acme.com", True),     # open to relocating
     ("Hiring React Developer, hybrid in Pune. jobs@acme.com", False),
     ("Hiring React Developer in Dubai, UAE. jobs@acme.com", False),
     ("Hiring React Developer, USA (remote). jobs@acme.com", True),      # clearly remote: OK
-    ("Hiring React Developer, Bangalore. Not remote. jobs@acme.com", False),
+    ("Hiring React Developer, Mumbai. Not remote. jobs@acme.com", False),
     ("Hiring React Developer. jobs@acme.com", True),                    # not stated: AI decides
 ])
 def test_location_rules(post, ok):
@@ -362,3 +363,24 @@ def test_ai_role_intern_alone_lets_the_post_decide():
 ])
 def test_is_internship(title, expected):
     assert f.is_internship(title) is expected
+
+
+# ---------- relocation: Bangalore / Hyderabad allowed, other cities still need "remote" ----------
+
+MY_PLACES = ["remote", "work from home", "wfh", "srinagar", "j&k", "bangalore", "bengaluru", "blr",
+             "hyderabad", "hyd", "secunderabad"]
+
+
+@pytest.mark.parametrize("place", ["Bangalore", "Bengaluru", "BLR", "Hyderabad", "Secunderabad"])
+def test_bangalore_and_hyderabad_onsite_pass(place):
+    r = evaluate(f"Hiring: React Developer\nOnsite, {place}. Send CV to jobs@acme.io", allowed_locations=MY_PLACES)
+    assert r.passed, r.reason
+
+
+@pytest.mark.parametrize("post, passed", [
+    ("Hiring: React Developer\nOnsite, Pune. Send CV to jobs@acme.io", False),
+    ("Hiring: React Developer\nPune or Remote. Send CV to jobs@acme.io", True),
+    ("Hiring: React Developer\nChennai (Hybrid). Send CV to jobs@acme.io", False),
+])
+def test_other_cities_still_need_remote(post, passed):
+    assert evaluate(post, allowed_locations=MY_PLACES).passed is passed

@@ -586,3 +586,50 @@ def test_polish_adds_the_grow_line_for_internships_only():
     assert "grow with" not in job
     _, again = agent.polish("s", intern, "Acme", internship=True)
     assert again.count("grow with") == 1
+
+
+# ---------- relocation line ----------
+
+@pytest.mark.parametrize("location, post, cities", [
+    ("Bengaluru (Hybrid)", "", ["Bangalore"]),
+    ("Hyderabad, onsite", "", ["Hyderabad"]),
+    ("Secunderabad", "", ["Hyderabad"]),
+    ("Remote", "", []),
+    ("Bangalore / Remote", "", []),
+    ("Bangalore, not remote", "", ["Bangalore"]),
+    ("Srinagar", "", []),
+    (None, "We are hiring in Bengaluru or Hyderabad (onsite).", ["Bangalore", "Hyderabad"]),
+    (None, "Fully remote role.", []),
+])
+def test_relocation_cities(location, post, cities):
+    job = Job(email="a@b.co", email_domain="b.co", location=location)
+    assert agent.relocation_cities(job, post) == cities
+
+
+def test_polish_adds_relocation_before_availability_once():
+    _, body = agent.polish("s", GOOD_BODY, "Acme", relocate_to=["Bangalore"])
+    assert "I am open to relocating to Bangalore.\nAvailable to join immediately." in body
+    _, again = agent.polish("s", body, "Acme", relocate_to=["Bangalore"])
+    assert again.count("relocating") == 1
+    _, two = agent.polish("s", GOOD_BODY, "Acme", relocate_to=["Bangalore", "Hyderabad"])
+    assert "I am open to relocating to Bangalore or Hyderabad." in two
+
+
+def test_remote_job_email_must_not_mention_relocation():
+    body = GOOD_BODY.replace("Available to join", "I am open to relocating.\nAvailable to join")
+    assert any("Mentions relocation" in p for p in agent.code_checks("s", body, PROFILE, relocation=False))
+    assert agent.code_checks("s", body, PROFILE, relocation=True) == []
+
+
+@pytest.mark.parametrize("where, line", [("Onsite, Bengaluru", True), ("Remote", False)])
+def test_pipeline_relocation_line_only_for_onsite_bangalore(setup, session, where, line):
+    _, job = setup(writer=[dict(CLASSIFY_OK, location=where), WRITE_OK], reviewer=[REVIEW_OK])
+    result = agent.run_pipeline(session, job.id)
+    assert ("I am open to relocating to Bangalore." in result.v2.body) is line
+    assert json.loads(result.v2.reviewer_feedback)["code_check_problems"] == []
+
+
+def test_candidate_line_follows_allowed_locations(monkeypatch):
+    monkeypatch.setattr(agent.settings, "ALLOWED_LOCATIONS", "remote,srinagar,j&k,bangalore,hyd")
+    line = agent._candidate_line()
+    assert "Srinagar, J&K, Bangalore, HYD (India)" in line and "Remote" not in line.split("in ", 1)[1]

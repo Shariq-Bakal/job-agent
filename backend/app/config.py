@@ -76,7 +76,8 @@ class Settings(BaseSettings):
     # Words that make a job's location OK. A post naming ANOTHER city/country without one of
     # these is rejected (onsite elsewhere). A post that doesn't say where is left to the AI.
     # Empty = allow everything.
-    ALLOWED_LOCATIONS: str = "remote,work from home,wfh,srinagar,jammu,kashmir,j&k"
+    ALLOWED_LOCATIONS: str = ("remote,work from home,wfh,srinagar,jammu,kashmir,j&k,"
+                              "bangalore,bengaluru,blr,hyderabad,hyd,secunderabad")
     # My stack: told to the AI relevance check (only jobs whose MAIN skills are these).
     MY_STACK: str = "MERN, React, Node.js, Full Stack, Frontend, Backend, Python, Django, Vue, JavaScript"
 
