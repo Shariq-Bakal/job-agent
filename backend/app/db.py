@@ -78,8 +78,11 @@ def create_missing_indexes() -> None:
             index.create(engine, checkfirst=True)
 
 
-# Indexes that measurements in Part F showed were useless or harmful.
-OLD_INDEXES = ["ix_application_status"]
+# Indexes that measurements showed were useless or harmful, or that a better one replaced.
+OLD_INDEXES = [
+    "ix_application_status",  # Part F: made SQLite skip the better sent_at index
+    "ix_application_follow_up_sent_at",  # replaced by ix_application_followup_due
+]
 
 
 def drop_old_indexes() -> None:

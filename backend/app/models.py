@@ -1,17 +1,18 @@
 """Database tables (SQLModel = SQLAlchemy table + Pydantic model in one class)."""
 
 from datetime import UTC, datetime
-from enum import Enum
+from enum import StrEnum
 
 from sqlalchemy import Index, UniqueConstraint
 from sqlmodel import Field, SQLModel
 
 
 def utcnow() -> datetime:
+    """Timezone-aware now, in UTC."""
     return datetime.now(UTC)
 
 
-class JobStatus(str, Enum):
+class JobStatus(StrEnum):
     new = "new"
     rejected = "rejected"
     drafted = "drafted"
@@ -23,7 +24,7 @@ class JobStatus(str, Enum):
     bounced = "bounced"
 
 
-class ApplicationStatus(str, Enum):
+class ApplicationStatus(StrEnum):
     dry_run = "dry_run"  # DRY_RUN was on: printed, not sent
     sent = "sent"
     replied = "replied"
@@ -38,7 +39,7 @@ class RawPost(SQLModel, table=True):
     headline: str | None = None
     text: str
     post_url: str | None = None
-    scraped_at: datetime = Field(default_factory=utcnow)
+    scraped_at: datetime = Field(default_factory=utcnow, index=True)  # daily summary: posts today
     # sha256 of the normalized text, so the same post is never stored twice
     text_hash: str = Field(unique=True, index=True)
 
@@ -78,6 +79,11 @@ class EmailDraft(SQLModel, table=True):
 
 
 class Application(SQLModel, table=True):
+    # Due follow-ups: "follow_up_sent_at IS NULL AND follow_up_on <= now ORDER BY follow_up_on"
+    # is one index range, already in order. The leading column also serves
+    # "follow-ups sent today", so this replaces the old single follow_up_sent_at index.
+    __table_args__ = (Index("ix_application_followup_due", "follow_up_sent_at", "follow_up_on"),)
+
     id: int | None = Field(default=None, primary_key=True)
     job_id: int = Field(foreign_key="job.id", index=True)
     email: str = Field(index=True)  # "never email the same address twice" check
@@ -90,10 +96,10 @@ class Application(SQLModel, table=True):
     notes: str | None = None
     # Threading: replies and our follow-up point back to this Message-ID.
     message_id: str | None = Field(default=None, index=True)
-    follow_up_sent_at: datetime | None = Field(default=None, index=True)  # max 1 follow-up
+    follow_up_sent_at: datetime | None = None  # max 1 follow-up
     follow_up_message_id: str | None = Field(default=None, index=True)
     replied_at: datetime | None = None  # any real reply stops follow-ups
-    bounced_at: datetime | None = None  # for the bounce-rate safety check
+    bounced_at: datetime | None = Field(default=None, index=True)  # bounce-rate check, every send
 
 
 class PreviouslyEmailed(SQLModel, table=True):
@@ -116,7 +122,7 @@ class Reply(SQLModel, table=True):
     from_email: str
     subject: str
     body: str
-    received_at: datetime = Field(default_factory=utcnow)
+    received_at: datetime = Field(default_factory=utcnow, index=True)  # daily summary: replies today
     label: str  # interview / asks_question / rejected / auto_reply / bounce / unknown
     # Our answer: written by the AI, NEVER sent automatically.
     draft_subject: str | None = None
