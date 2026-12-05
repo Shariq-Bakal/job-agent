@@ -835,7 +835,7 @@ def test_process_only_fact_is_used_when_nothing_else_matches():
     techs = [n for n in map(agent._tech_needles, ["Git"]) if n]
     only_process = {"experience": MERN_PROFILE["experience"]}
     facts = agent.ranked_facts(only_process, techs, limit=2)
-    assert [f["fact"] for f in facts][0].startswith("Worked with code reviews")
+    assert facts[0]["fact"].startswith("Worked with code reviews")
 
 
 def test_old_string_facts_still_work():
