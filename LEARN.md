@@ -174,7 +174,7 @@ post text ──► evaluate_post(text, settings)
                5. min_years_required   → > 3?         reject "needs 5+ years"
                6. has_hiring_signal    → none?        reject "no hiring signal"
                7. detect_technologies  → none?        reject "no matching technology"
-               8. matches_location     → no?          reject "location not allowed"
+               8. location_problem     → a place?     reject "onsite outside my locations"
             ──► FilterResult(passed, reason, email, technologies, min_years)
 ```
 
@@ -589,7 +589,7 @@ reconnects **once**.
 
 ## What DRY_RUN protects you from
 With `DRY_RUN=true` (the default everywhere) the code **never even creates** an SMTP
-connection. It prints the email and saves an `Application` with status `dry_run`. You can
+connection. It logs who would get which subject (never the body) and saves an `Application` with status `dry_run`. You can
 test the whole flow (approve, queue, tracker, follow-ups) without a single real email. Dry-run
 rows only count toward limits *while* DRY_RUN is on, and the job stays `approved`, so after
 you set `DRY_RUN=false` the same jobs are really sent once.
@@ -935,7 +935,7 @@ to Careers@Acme.com"*.
    - `extract_emails` finds `careers@acme.com` (lowercased by `normalize_email`).
    - `is_job_seeker_post` → no. `is_ten_post` → no. `find_reject_word` → none.
    - `min_years_required` → 1 (≤ 3). `has_hiring_signal` → "hiring".
-   - `detect_technologies` → `["React"]`. `matches_location` → no list, so OK.
+   - `detect_technologies` → `["React"]`. `location_problem` → no list, so None (OK).
    - Result: `FilterResult(passed=True, …)`.
 8. **`scraper._save_job` → `_fill_job`** creates `Job(email="careers@acme.com",
    status="new", technology="React", min_years=1)`. One `session.commit()` for the batch,
