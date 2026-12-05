@@ -296,8 +296,25 @@ def source_names(profile: dict) -> list[str]:
 
 FACT_SCORE = 2  # per post technology the fact itself mentions
 CONTEXT_SCORE = 1  # once, if the project stack / job title mentions one
+MAIN_STACK_SCORE = 1.5  # instead, if the project's MAIN stack (its first item) matches: MERN for React
 REPEAT_PENALTY = 1.5  # per fact already taken from the same source
 MAX_FACTS_PER_SOURCE = 2
+
+
+def _fact_text(fact: str | dict) -> tuple[str, bool]:
+    """A profile fact is a string, or {"text": ..., "process_only": true} for facts about how
+    the team worked (code reviews, sprints), not what was built with which technology."""
+    if isinstance(fact, dict):
+        return str(fact.get("text", "")), bool(fact.get("process_only"))
+    return str(fact), False
+
+
+def _stack_score(techs: list[set[str]], stack: str) -> float:
+    """How much a project's stack matches the post: more if its MAIN stack does."""
+    main = stack.split(",")[0]
+    if _tech_hits(techs, main):
+        return MAIN_STACK_SCORE
+    return min(CONTEXT_SCORE, _tech_hits(techs, stack))
 
 
 def _fact_items(profile: dict, techs: list[set[str]]) -> list[dict]:
@@ -307,28 +324,31 @@ def _fact_items(profile: dict, techs: list[set[str]]) -> list[dict]:
         parts = [x.strip() for x in str(p.get("name", "")).split(" - ") if x.strip()]
         name = min(parts, key=len) if parts else "project"
         for fact in p.get("facts", []):
+            text, process_only = _fact_text(fact)
             items.append(
                 {
                     "name": name,
                     "kind": "project",
                     "stack": p.get("stack", ""),
                     "from": f"{name} project ({p.get('stack', '')})".replace(" ()", ""),
-                    "fact": fact,
-                    "score": FACT_SCORE * _tech_hits(techs, fact)
-                    + min(CONTEXT_SCORE, _tech_hits(techs, p.get("stack", ""))),
+                    "fact": text,
+                    "process_only": process_only,
+                    "score": FACT_SCORE * _tech_hits(techs, text) + _stack_score(techs, p.get("stack", "")),
                 }
             )
     for e in profile.get("experience") or []:
         name = e.get("company") or e.get("role") or "job"
         for fact in e.get("facts", []):
+            text, process_only = _fact_text(fact)
             items.append(
                 {
                     "name": name,
                     "kind": "job",
                     "stack": "",
                     "from": f"{e.get('role', '')} at {name}".strip(),
-                    "fact": fact,
-                    "score": FACT_SCORE * _tech_hits(techs, fact)
+                    "fact": text,
+                    "process_only": process_only,
+                    "score": FACT_SCORE * _tech_hits(techs, text)
                     + min(CONTEXT_SCORE, _tech_hits(techs, e.get("role", ""))),
                 }
             )
@@ -342,14 +362,19 @@ def ranked_facts(profile: dict, techs: list[set[str]], limit: int = 3) -> list[d
 
     At most 2 facts per source, and a second fact from the same source must beat the others
     clearly, so the email shows different work (BlogCraft, SecureParts, Accurate Source...).
+    A process-only fact (code reviews, sprints) is never picked while a fact that matches one of
+    the post's technologies is still left.
     Greedy pick: O(limit * facts), with ~30 facts and limit 3.
     """
     chosen: list[dict] = []
     taken: dict[str, int] = {}
     pool = _fact_items(profile, techs)
     while pool and len(chosen) < limit:
+        matching_left = any(it["score"] > 0 and not it["process_only"] for it in pool)
+        candidates = [it for it in pool if not (matching_left and it["process_only"])]
         best = max(
-            pool, key=lambda it: (it["score"] - REPEAT_PENALTY * taken.get(it["name"], 0), -it["order"])
+            candidates,
+            key=lambda it: (it["score"] - REPEAT_PENALTY * taken.get(it["name"], 0), -it["order"]),
         )
         pool.remove(best)
         if taken.get(best["name"], 0) < MAX_FACTS_PER_SOURCE:
@@ -502,6 +527,79 @@ RESUME_LINE_RE = re.compile(r"^.*resume attached.*$", re.IGNORECASE | re.MULTILI
 AVAILABLE_LINE_RE = re.compile(r"^.*available to join immediately.*$", re.IGNORECASE | re.MULTILINE)
 
 
+# Characters models like to use that look odd in a plain-text email (or in some mail apps).
+PLAIN_CHARS = str.maketrans(
+    {
+        "\u2010": "-",  # hyphen
+        "\u2011": "-",  # non-breaking hyphen
+        "\u2012": "-",  # figure dash
+        "\u2013": "-",  # en dash
+        "\u2014": "-",  # em dash
+        "\u2015": "-",  # horizontal bar
+        "\u2212": "-",  # minus sign
+        "\u00a0": " ",  # non-breaking space
+        "\u202f": " ",  # narrow non-breaking space
+        "\u2009": " ",  # thin space
+        "\u2018": "'",
+        "\u2019": "'",
+        "\u201c": '"',
+        "\u201d": '"',
+        "\u2026": "...",
+        "\u200b": None,  # zero-width space
+        "\u200c": None,
+        "\u200d": None,
+        "\ufeff": None,
+    }
+)
+
+
+def plain_text(text: str) -> str:
+    """Special hyphens, dashes, quotes and spaces -> their plain keyboard versions."""
+    return text.translate(PLAIN_CHARS)
+
+
+# ---------- greeting the recruiter by name ----------
+
+GREETING_LINE_RE = re.compile(r"^\s*(?:dear|hi|hello|hey|greetings)\b[^\n]*$", re.IGNORECASE)
+NAME_WORD_RE = re.compile(r"^[A-Za-z]{3,15}$")
+# Mailbox names that are a team or a role, not a person.
+NOT_A_NAME = frozenset(
+    {
+        "admin", "apply", "career", "careers", "contact", "cv", "dev", "hello", "help", "hiring",
+        "hr", "hrd", "hrteam", "info", "job", "jobs", "mail", "office", "people", "recruit",
+        "recruiter", "recruiters", "recruiting", "recruitment", "resume", "resumes", "sales",
+        "support", "talent", "team", "tech", "work", "noreply",
+    }
+)  # fmt: skip
+
+
+def greeting_name(job: Job, author_url: str | None = None) -> str | None:
+    """The recruiter's first name, only when we are sure it is a person:
+    1. the post's author, if the author link is a personal profile (/in/, not /company/);
+    2. else the email address, if it is a first name: sathya@..., varun.yadav@... -> "Varun".
+    Never hr@, careers@, info@, a name with digits, or the company's own name (acme@acme.com)."""
+    if author_url and "/in/" in author_url and job.author_name:
+        first = job.author_name.split()[0].strip(".,")
+        if NAME_WORD_RE.match(first):
+            return first.capitalize()
+    local, _, domain = (job.email or "").lower().partition("@")
+    first = re.split(r"[._-]", local)[0]
+    company_label = domain.split(".")[0]
+    if NAME_WORD_RE.match(first) and first not in NOT_A_NAME and first != company_label:
+        return first.capitalize()
+    return None
+
+
+def set_greeting(body: str, name: str) -> str:
+    """'Dear Hiring Manager,' -> 'Hi Sathya,' (or add it as the first line)."""
+    lines = body.split("\n")
+    first = next((i for i, line in enumerate(lines) if line.strip()), None)
+    if first is not None and GREETING_LINE_RE.match(lines[first]):
+        lines[first] = f"Hi {name},"
+        return "\n".join(lines)
+    return f"Hi {name},\n\n{body.lstrip()}"
+
+
 def _insert_before_line(body: str, line_re: re.Pattern[str], text: str) -> str:
     """Put `text` on its own line before the first line matching line_re (unchanged if none)."""
     match = line_re.search(body)
@@ -514,8 +612,11 @@ def polish(
     company: str | None,
     internship: bool = False,
     relocate_to: list[str] | None = None,
+    greet: str | None = None,
 ) -> tuple[str, str]:
     """Small fixes in code, after the AI (cheaper and surer than another AI round):
+    - "Hi <name>," when we know the recruiter's first name (greeting_name)
+    - plain characters: special hyphens/dashes, curly quotes and odd spaces -> keyboard ones
     - the company name without ".com" / "Pvt Ltd" noise
     - "Available to join immediately." added before "Resume attached." if it is missing
     - internships: the honest "join and grow with your team" line, after the "2+ years" line
@@ -533,7 +634,9 @@ def polish(
         body = _insert_before_line(body, RESUME_LINE_RE, AVAILABLE_LINE)
     if relocate_to and not RELOCATE_RE.search(body):
         body = _insert_before_line(body, AVAILABLE_LINE_RE, relocation_line(relocate_to))
-    return subject, body
+    if greet:
+        body = set_greeting(body, greet)
+    return plain_text(subject), plain_text(body)
 
 
 def _job_summary(job: Job) -> dict:
@@ -706,7 +809,13 @@ def _run_pipeline(session: Session, job_id: int) -> PipelineResult:
         profile = profile_for(full_profile, job, post_text)  # after classify: technologies known
         v1, writer = write_email(job, profile, post_text)
         review, model_used, problems = _review_with_reflection(
-            v1, job, profile, full_profile, post_text, writer
+            v1,
+            job,
+            profile,
+            full_profile,
+            post_text,
+            writer,
+            greet=greeting_name(job, raw and raw.author_url),
         )
 
     feedback = {
@@ -722,7 +831,13 @@ def _run_pipeline(session: Session, job_id: int) -> PipelineResult:
 
 
 def _review_with_reflection(
-    v1: Draft, job: Job, profile: dict, full_profile: dict, post_text: str, writer: str
+    v1: Draft,
+    job: Job,
+    profile: dict,
+    full_profile: dict,
+    post_text: str,
+    writer: str,
+    greet: str | None = None,
 ) -> tuple[Review, str, list[str]]:
     """Review V1, polish, run code_checks; if they fail, review once more with the problems listed.
 
@@ -732,7 +847,7 @@ def _review_with_reflection(
 
     def review_and_check(problems: list[str] | None) -> tuple[Review, str, list[str]]:
         review, model_used = review_email(v1, job, profile, problems, writer=writer)
-        _polish_review(review, job, relocate_to)
+        _polish_review(review, job, relocate_to, greet)
         # code_checks use the FULL profile: any true number is allowed.
         left = code_checks(
             review.improved_subject,
@@ -771,7 +886,9 @@ def _apply_classification(job: Job, c: Classification) -> str | None:
     return None
 
 
-def _polish_review(review: Review, job: Job, relocate_to: list[str] | None = None) -> None:
+def _polish_review(
+    review: Review, job: Job, relocate_to: list[str] | None = None, greet: str | None = None
+) -> None:
     """Apply polish() to the reviewer's improved subject and body, in place."""
     review.improved_subject, review.improved_body = polish(
         review.improved_subject,
@@ -779,6 +896,7 @@ def _polish_review(review: Review, job: Job, relocate_to: list[str] | None = Non
         job.company,
         internship=is_internship(job.role),
         relocate_to=relocate_to,
+        greet=greet,
     )
 
 

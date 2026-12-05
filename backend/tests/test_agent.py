@@ -787,3 +787,91 @@ def test_prompts_count_full_stack_ai_roles():
     assert (
         "full-stack AI roles" in agent.CLASSIFY_PROMPT and "full-stack AI roles count" in agent.REVIEW_PROMPT
     )
+
+
+# ---------- process-only facts, MERN projects for React posts, plain characters, greeting ----------
+
+MERN_PROFILE = {
+    "name": "Test Person",
+    "projects": [
+        {
+            "name": "Job Agent",
+            "stack": "Python, FastAPI, Next.js, React",
+            "facts": ["Built a scraper with Playwright"],
+        },
+        {"name": "BlogCraft", "stack": "MERN Stack", "facts": ["Built a MERN blog with JWT auth"]},
+        {
+            "name": "RFQ Marketplace - SecureParts",
+            "stack": "MERN Stack",
+            "facts": ["Built role-based access"],
+        },
+    ],
+    "experience": [
+        {
+            "role": "Web Developer Trainee",
+            "company": "LogicParadise",
+            "facts": [
+                "Built UI components with Vue.js and Vuetify, managing state with Vuex.",
+                {"text": "Worked with code reviews and Git-based version control.", "process_only": True},
+            ],
+        }
+    ],
+}
+REACT_POST_TECHS = ["React.js", "JavaScript", "Git"]
+
+
+def react_facts(profile=MERN_PROFILE):
+    techs = [n for n in map(agent._tech_needles, REACT_POST_TECHS) if n]
+    return [f["name"] for f in agent.ranked_facts(profile, techs)]
+
+
+def test_process_only_fact_is_skipped_while_a_tech_fact_matches():
+    names = react_facts()
+    assert "LogicParadise" not in names  # its "Git" fact is process-only
+    assert names[:2] == ["BlogCraft", "SecureParts"]  # React post: the MERN projects first
+
+
+def test_process_only_fact_is_used_when_nothing_else_matches():
+    techs = [n for n in map(agent._tech_needles, ["Git"]) if n]
+    only_process = {"experience": MERN_PROFILE["experience"]}
+    facts = agent.ranked_facts(only_process, techs, limit=2)
+    assert [f["fact"] for f in facts][0].startswith("Worked with code reviews")
+
+
+def test_old_string_facts_still_work():
+    profile = {"projects": [{"name": "BlogCraft", "stack": "MERN Stack", "facts": ["A MERN blog"]}]}
+    assert agent.ranked_facts(profile, [{"react"}])[0]["fact"] == "A MERN blog"
+
+
+def test_plain_text_replaces_special_hyphens_quotes_and_spaces():
+    text = "full‑stack ‐ Git‑based – “quote” it’s ok…​"
+    assert agent.plain_text(text) == 'full-stack - Git-based - "quote" it\'s ok...'
+    assert agent.plain_text("Zoë and José stay") == "Zoë and José stay"  # real letters are kept
+
+
+@pytest.mark.parametrize(
+    ("email", "author", "author_url", "name"),
+    [
+        ("sathya@sathyatalentsolutions.in", None, None, "Sathya"),
+        ("varun.yadav@homeguruworld.com", None, None, "Varun"),
+        ("hr@acme.com", None, None, None),
+        ("careers@acme.com", None, None, None),
+        ("eesha7399@gmail.com", None, None, None),  # digits: not sure it is a name
+        ("acme@acme.com", None, None, None),  # the company's own name
+        ("hr@acme.com", "Asha Rao", "https://www.linkedin.com/in/asha-rao/", "Asha"),
+        ("hr@acme.com", "Acme Corp", "https://www.linkedin.com/company/acme/", None),  # a company page
+    ],
+)
+def test_greeting_name(email, author, author_url, name):
+    job = Job(email=email, email_domain=email.split("@")[1], author_name=author)
+    assert agent.greeting_name(job, author_url) == name
+
+
+def test_polish_greets_by_name_and_cleans_characters():
+    body = "Dear Hiring Manager,\n\nI built a full‑stack app.\nResume attached."
+    _, out = agent.polish("Application – Dev", body, "Acme", greet="Sathya")
+    assert out.startswith("Hi Sathya,\n\nI built a full-stack app.")
+    subject, no_name = agent.polish("Application – Dev", body, "Acme")
+    assert subject == "Application - Dev" and no_name.startswith("Dear Hiring Manager,")
+    _, added = agent.polish("s", "I am applying.\nResume attached.", "Acme", greet="Asha")
+    assert added.startswith("Hi Asha,\n\nI am applying.")
