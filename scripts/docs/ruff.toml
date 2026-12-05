@@ -1,0 +1,8 @@
+# Same rules as the backend scripts (command-line tools print their report).
+# build_pdf.py also embeds CSS and browser JavaScript in strings, whose long lines are not Python.
+extend = "../../backend/ruff.toml"
+extend-exclude = ["*.md", "node_modules"]  # the template's examples are aligned by hand
+
+[lint.per-file-ignores]
+"*.py" = ["T20", "ANN"]
+"build_pdf.py" = ["E501"]

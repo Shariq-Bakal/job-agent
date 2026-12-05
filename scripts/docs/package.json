@@ -1,0 +1,10 @@
+{
+  "name": "job-agent-docs",
+  "private": true,
+  "description": "Libraries build_pdf.py loads into the browser: Markdown, code highlighting, Mermaid diagrams",
+  "dependencies": {
+    "@highlightjs/cdn-assets": "^11.12.0",
+    "marked": "^15.0.12",
+    "mermaid": "^11.17.2"
+  }
+}
