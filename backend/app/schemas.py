@@ -132,3 +132,21 @@ class ReplyOut(BaseModel):
 class ReplyList(BaseModel):
     items: list[ReplyOut]
     total: int
+
+
+# ---------- health ----------
+
+
+class ModelState(BaseModel):
+    spec: str  # "provider:model"
+    roles: list[str]  # writer / reviewer
+    state: Literal["ok", "exhausted", "gone", "no key"]
+
+
+class HealthOut(BaseModel):
+    ok: bool
+    database: bool
+    scheduler_running: bool
+    scheduler_enabled_setting: bool  # RUN_SCHEDULER in .env
+    dry_run: bool
+    models: list[ModelState]

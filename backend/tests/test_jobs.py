@@ -4,7 +4,18 @@ import pytest
 def test_health(client):
     r = client.get("/health")
     assert r.status_code == 200
-    assert r.json() == {"ok": True}
+    data = r.json()
+    assert data["ok"] is True and data["database"] is True
+    assert data["dry_run"] is True and data["scheduler_running"] is False  # tests never start it
+    assert data["models"] and {m["state"] for m in data["models"]} <= {"ok", "exhausted", "gone", "no key"}
+    assert all(set(m) == {"spec", "roles", "state"} for m in data["models"])  # no keys, no reasons
+
+
+def test_health_is_503_when_the_database_is_down(client, monkeypatch):
+    monkeypatch.setattr("app.db.is_reachable", lambda: False)
+    r = client.get("/health")
+    assert r.status_code == 503
+    assert r.json()["ok"] is False and r.json()["models"] == []
 
 
 def test_create_job(client):

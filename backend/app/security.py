@@ -13,8 +13,9 @@ Rules:
      TrustedHostMiddleware in main.py.
 """
 
-from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import JSONResponse
+from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
 
 ALLOWED_ORIGINS = ["http://localhost:3000", "http://127.0.0.1:3000"]
 ALLOWED_HOSTS = ["localhost", "127.0.0.1"]
@@ -23,7 +24,9 @@ SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 
 class LocalOnlyMiddleware(BaseHTTPMiddleware):
-    async def dispatch(self, request, call_next):
+    """Reject foreign origins, and writes without the X-Job-Agent header (CSRF)."""
+
+    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
         origin = request.headers.get("origin")
         if origin and origin not in ALLOWED_ORIGINS:
             return JSONResponse({"detail": f"Origin {origin} is not allowed"}, status_code=403)
