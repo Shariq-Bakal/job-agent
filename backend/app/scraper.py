@@ -12,13 +12,18 @@ import argparse
 import logging
 import random
 import shutil
+import sys
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlparse
 
+from playwright.sync_api import Error as PlaywrightError
+from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, select
 
 from app import db
@@ -27,7 +32,19 @@ from app.filters import FilterResult, evaluate_post, text_hash
 from app.models import Job, JobStatus, RawPost
 from app.old_sent import OLD_SCRIPT_REASON, old_script_emails
 
+if TYPE_CHECKING:
+    from playwright.sync_api import BrowserContext, Page, Playwright, PlaywrightContextManager
+
 log = logging.getLogger(__name__)
+
+Sleep = Callable[[float], None]
+PAGE_TIMEOUT_MS = 30_000  # same 30 s default as the old code
+PAGE_SETTLE_SECONDS = 3  # LinkedIn may redirect or render more after "domcontentloaded"
+SCROLL_PIXELS = 1200
+SCROLL_PAUSE_SECONDS = (2, 5)  # gentle: a random pause between scrolls
+SEARCH_PAUSE_SECONDS = (20, 60)  # gentle: a random pause between searches
+IDLE_SECONDS = 30  # stop a search when nothing new appeared for this long
+MAX_ERROR_CHARS = 500
 
 LINKEDIN_FEED = "https://www.linkedin.com/feed/"
 LINKEDIN_LOGIN = "https://www.linkedin.com/login"
@@ -65,7 +82,8 @@ EXTRACT_JS = """
           const span = a.querySelector('span[aria-hidden="true"]');
           if (span && span.innerText.trim()) { author = span.innerText.trim(); break; }
         }
-        const desc = card.querySelector('.update-components-actor__description, .feed-shared-actor__description');
+        const desc = card.querySelector(
+          '.update-components-actor__description, .feed-shared-actor__description');
         if (desc) headline = desc.innerText.trim();
         const urn = card.getAttribute('data-urn') ||
                     (card.closest('[data-urn]') || {getAttribute: () => ''}).getAttribute('data-urn');
@@ -84,7 +102,8 @@ SCROLL_JS = """
   for (const el of document.querySelectorAll('main, div, section')) {
     const s = getComputedStyle(el);
     if (!['auto', 'scroll'].includes(s.overflowY) || el.scrollHeight <= el.clientHeight + 50) continue;
-    const score = el.querySelectorAll('[data-testid="expandable-text-box"], article').length * 1000 + el.scrollHeight;
+    const score = el.querySelectorAll('[data-testid="expandable-text-box"], article').length * 1000
+      + el.scrollHeight;
     if (score > bestScore) { bestScore = score; best = el; }
   }
   if (best) best.scrollBy(0, stepPx); else window.scrollBy(0, stepPx);
@@ -133,7 +152,7 @@ def try_start(total: int) -> bool:
         return True
 
 
-def get_status() -> dict:
+def get_status() -> dict[str, Any]:
     return asdict(status)
 
 
@@ -152,6 +171,7 @@ def build_search_url(term: str) -> str:
 
 
 def is_logged_out(url: str) -> bool:
+    """True if LinkedIn sent us to a login, captcha or guest page."""
     if any(marker in url for marker in LOGGED_OUT_MARKERS):
         return True
     # A logged-out visitor can also land on the guest homepage www.linkedin.com/
@@ -162,7 +182,7 @@ def is_logged_out(url: str) -> bool:
 # ---------- saving ----------
 
 
-def save_posts(session: Session, posts: list[dict]) -> dict:
+def save_posts(session: Session, posts: list[dict]) -> dict[str, int]:
     """Store new posts, run the filters, create Jobs. Returns counts.
 
     - Same post seen before (text_hash)  -> skipped as duplicate
@@ -201,7 +221,7 @@ def save_posts(session: Session, posts: list[dict]) -> dict:
     jobs_by_email = {j.email: j for j in session.exec(select(Job).where(Job.email.in_(emails))).all()}
 
     # 3. Create / update jobs in memory, then ONE commit (each commit waits for the disk).
-    for raw, result in zip(raws, results):
+    for raw, result in zip(raws, results, strict=True):
         counts[_save_job(session, raw, result, jobs_by_email)] += 1
     session.commit()
     return counts
@@ -218,9 +238,10 @@ def reject_old_script(result: FilterResult) -> FilterResult:
     )
 
 
-def _new_posts(session: Session, posts: list[dict], counts: dict) -> list[tuple]:
-    """(post, text, hash) for posts not seen before. ONE query for all hashes."""
-    candidates, seen = [], set()
+def _new_posts(session: Session, posts: list[dict], counts: dict[str, int]) -> list[tuple[dict, str, str]]:
+    """Return (post, text, hash) for posts not seen before, with ONE query for all hashes."""
+    candidates: list[tuple[dict, str, str]] = []
+    seen: set[str] = set()
     for post in posts:
         text = (post.get("text") or "").strip()
         h = text_hash(text) if text else None
@@ -234,7 +255,7 @@ def _new_posts(session: Session, posts: list[dict], counts: dict) -> list[tuple]
     return [c for c in candidates if c[2] not in known]
 
 
-def _save_job(session: Session, raw: RawPost, result, jobs_by_email: dict) -> str:
+def _save_job(session: Session, raw: RawPost, result: FilterResult, jobs_by_email: dict[str, Job]) -> str:
     """Create or update the Job for one post. Returns which counter to bump."""
     if result.email is None:
         return "rejected"  # no email -> nothing to apply to, keep only the RawPost
@@ -253,7 +274,8 @@ def _save_job(session: Session, raw: RawPost, result, jobs_by_email: dict) -> st
     return "jobs_created" if result.passed else "rejected"
 
 
-def _fill_job(job: Job, raw: RawPost, result) -> None:
+def _fill_job(job: Job, raw: RawPost, result: FilterResult) -> None:
+    """Copy the post and its filter result onto the job."""
     job.raw_post_id = raw.id
     job.author_name = raw.author
     job.technology = ", ".join(result.technologies) or None
@@ -276,6 +298,7 @@ OLD_LAUNCH_ARGS = [
     "--disable-renderer-backgrounding",
 ]
 OLD_VIEWPORT = {"width": 1366, "height": 768}
+CHROMIUM_VIEWPORT = {"width": 1366, "height": 850}
 # Where Playwright looks for Google Chrome (channel="chrome") on Linux.
 CHROME_PATHS = ("/opt/google/chrome/chrome",)
 NO_CHROME_MSG = (
@@ -285,11 +308,12 @@ NO_CHROME_MSG = (
 
 
 def chrome_installed() -> bool:
+    """True if Google Chrome is installed where Playwright looks for it."""
     return any(Path(p).exists() for p in CHROME_PATHS) or bool(shutil.which("google-chrome"))
 
 
-def open_browser(playwright):
-    """Persistent profile = cookies are kept, so you stay logged in between runs.
+def open_browser(playwright: "Playwright") -> "BrowserContext":
+    """Open the browser on a persistent profile (cookies are kept, so you stay logged in).
 
     chrome_profile: installed Google Chrome, launched with the old project's exact
                     arguments, on a COPY of its profile (data/chrome_profile).
@@ -310,17 +334,15 @@ def open_browser(playwright):
         context = playwright.chromium.launch_persistent_context(
             user_data_dir=profile,
             headless=False,
-            viewport={"width": 1366, "height": 850},
+            viewport=CHROMIUM_VIEWPORT,
         )
-    context.set_default_timeout(30000)  # same 30 s default as the old code
+    context.set_default_timeout(PAGE_TIMEOUT_MS)
     return context
 
 
-def _start_playwright():
-    try:
-        from playwright.sync_api import sync_playwright
-    except ImportError as exc:  # pragma: no cover
-        raise ScraperSetupError("Playwright is not installed: pip install playwright") from exc
+def _start_playwright() -> "PlaywrightContextManager":
+    from playwright.sync_api import sync_playwright
+
     return sync_playwright()
 
 
@@ -329,12 +351,17 @@ def _now() -> float:
 
 
 def scrape_search(
-    page, term: str, max_seconds: float, idle_seconds: float = 30, sleep=time.sleep, clock=None
+    page: "Page",
+    term: str,
+    max_seconds: float,
+    idle_seconds: float = IDLE_SECONDS,
+    sleep: Sleep = time.sleep,
+    clock: Callable[[], float] | None = None,
 ) -> list[dict]:
     """Scroll one search and collect posts until time is up or nothing new for idle_seconds."""
     clock = clock or _now
-    page.goto(build_search_url(term), wait_until="domcontentloaded", timeout=30000)
-    sleep(3)
+    page.goto(build_search_url(term), wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
+    sleep(PAGE_SETTLE_SECONDS)
     found: dict[str, dict] = {}
     start = last_new = clock()
     while clock() - start < max_seconds and clock() - last_new < idle_seconds:
@@ -348,12 +375,12 @@ def scrape_search(
             if key not in found:
                 found[key] = post
                 last_new = clock()
-        page.evaluate(SCROLL_JS, 1200)
-        sleep(random.uniform(2, 5))  # gentle: 2-5 s between scrolls
+        page.evaluate(SCROLL_JS, SCROLL_PIXELS)
+        sleep(random.uniform(*SCROLL_PAUSE_SECONDS))
     return list(found.values())
 
 
-def run_scrape(searches: list[str], max_minutes: float | None = None, sleep=time.sleep) -> None:
+def run_scrape(searches: list[str], max_minutes: float | None = None, sleep: Sleep = time.sleep) -> None:
     """Background task: run every search, save posts after each one."""
     max_seconds = (max_minutes or settings.MAX_MINUTES_PER_SEARCH) * 60
     try:
@@ -367,18 +394,18 @@ def run_scrape(searches: list[str], max_minutes: float | None = None, sleep=time
                         _run_one_search(page, term, max_seconds, sleep)
                     except LoggedOutError:
                         raise  # no point trying the other searches
-                    except Exception as exc:  # e.g. one page timed out: try the next search
-                        log.warning("Search %r failed: %s", term, exc)
+                    except (PlaywrightError, SQLAlchemyError) as exc:  # e.g. a page timed out: next search
+                        log.warning("Search %r failed: %s", term, type(exc).__name__)
                         status.error = f"search '{term}' failed: {_friendly_error(exc)}"
                     if i < len(searches) - 1:
-                        sleep(random.uniform(20, 60))  # gentle: 20-60 s between searches
+                        sleep(random.uniform(*SEARCH_PAUSE_SECONDS))
             finally:
                 context.close()
     except LoggedOutError as exc:
         log.warning("Scrape stopped: %s", exc)
         status.blocked = True
         status.error = str(exc)
-    except Exception as exc:  # shown in GET /scrape/status
+    except Exception as exc:  # background task: anything unexpected is logged and shown in /scrape/status
         log.exception("Scrape failed")
         status.error = _friendly_error(exc)
     finally:
@@ -387,13 +414,14 @@ def run_scrape(searches: list[str], max_minutes: float | None = None, sleep=time
         status.finished_at = datetime.now(UTC)
 
 
-def _check_login(page) -> None:
-    page.goto(LINKEDIN_FEED, wait_until="domcontentloaded", timeout=30000)
+def _check_login(page: "Page") -> None:
+    page.goto(LINKEDIN_FEED, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
     if is_logged_out(page.url):
         raise LoggedOutError("Not logged in to LinkedIn. Run once: python -m app.scraper --login")
 
 
-def _run_one_search(page, term: str, max_seconds: float, sleep) -> None:
+def _run_one_search(page: "Page", term: str, max_seconds: float, sleep: Sleep) -> None:
+    """Scrape one search term, save its posts and add the counts to the status."""
     status.current_search = term
     posts = scrape_search(page, term, max_seconds, sleep=sleep)
     with db.new_session() as session:
@@ -405,6 +433,7 @@ def _run_one_search(page, term: str, max_seconds: float, sleep) -> None:
 
 
 def _friendly_error(exc: Exception) -> str:
+    """Turn a Playwright error into a one-line fix the user can act on."""
     text = str(exc)
     if "distribution 'chrome' is not found" in text:
         return NO_CHROME_MSG
@@ -412,7 +441,7 @@ def _friendly_error(exc: Exception) -> str:
         return "Chromium is not installed. Run: .venv/bin/playwright install chromium"
     if "ProcessSingleton" in text or "already in use" in text:
         return "The browser profile is in use. Close the other scraper/--login browser window first."
-    return f"{type(exc).__name__}: {text}"[:500]
+    return f"{type(exc).__name__}: {text}"[:MAX_ERROR_CHARS]
 
 
 # ---------- one-time manual login ----------
@@ -426,27 +455,32 @@ def login() -> None:
         page.goto(LINKEDIN_LOGIN)
         input("Log in to LinkedIn in the browser window, then press ENTER here... ")
         page.goto(LINKEDIN_FEED, wait_until="domcontentloaded")
-        print("Logged in!" if not is_logged_out(page.url) else "Still logged out - try again.")
+        log.info("Logged in." if not is_logged_out(page.url) else "Still logged out: try again.")
         context.close()
 
 
-def check_login(sleep=time.sleep) -> bool:
+def check_login(sleep: Sleep = time.sleep) -> bool:
     """Open the LinkedIn feed with the chosen profile, report, close. Scrapes nothing."""
-    print(f"BROWSER_MODE={settings.BROWSER_MODE}  profile={settings.browser_profile_dir}")
+    log.info("BROWSER_MODE=%s  profile=%s", settings.BROWSER_MODE, settings.browser_profile_dir)
     with _start_playwright() as pw:
         context = open_browser(pw)
         try:
             page = context.pages[0] if context.pages else context.new_page()
-            page.goto(LINKEDIN_FEED, wait_until="domcontentloaded", timeout=30000)
-            sleep(3)  # LinkedIn may redirect a logged-out visitor after the page loads
+            page.goto(LINKEDIN_FEED, wait_until="domcontentloaded", timeout=PAGE_TIMEOUT_MS)
+            sleep(PAGE_SETTLE_SECONDS)
             logged_in = not is_logged_out(page.url)
         finally:
             context.close()
-    print("Logged in" if logged_in else f"Not logged in (LinkedIn sent us to {page.url})")
+    if logged_in:
+        log.info("Logged in")
+    else:
+        log.info("Not logged in (LinkedIn sent us to %s)", page.url)
     return logged_in
 
 
-if __name__ == "__main__":
+def main() -> None:
+    """Command line: --login or --check-login."""
+    logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
     parser = argparse.ArgumentParser(description="LinkedIn scraper")
     parser.add_argument("--login", action="store_true", help="open a browser to log in once")
     parser.add_argument(
@@ -463,8 +497,10 @@ if __name__ == "__main__":
         else:
             parser.print_help()
     except ScraperSetupError as exc:
-        raise SystemExit(f"Error: {exc}")
-    except Exception as exc:
-        if type(exc).__module__.startswith("playwright"):
-            raise SystemExit(f"Error: {_friendly_error(exc)}")
-        raise
+        raise SystemExit(f"Error: {exc}") from None
+    except PlaywrightError as exc:
+        raise SystemExit(f"Error: {_friendly_error(exc)}") from None
+
+
+if __name__ == "__main__":
+    main()

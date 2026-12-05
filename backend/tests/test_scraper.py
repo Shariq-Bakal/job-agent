@@ -294,11 +294,12 @@ def test_playwright_chrome_not_found_error_is_translated():
         ("https://www.linkedin.com/uas/login?session_redirect=feed", False, "Not logged in"),
     ],
 )
-def test_check_login_reports_and_scrapes_nothing(monkeypatch, capsys, url, expected, text):
+def test_check_login_reports_and_scrapes_nothing(monkeypatch, caplog, url, expected, text):
     page = MagicMock(url=url)
     context = mock_playwright(monkeypatch, page)
-    assert scraper.check_login(sleep=lambda s: None) is expected
-    assert text in capsys.readouterr().out
+    with caplog.at_level("INFO", logger="app.scraper"):
+        assert scraper.check_login(sleep=lambda s: None) is expected
+    assert text in caplog.text
     page.goto.assert_called_once_with(scraper.LINKEDIN_FEED, wait_until="domcontentloaded", timeout=30000)
     page.evaluate.assert_not_called()  # no scrolling / extracting
     context.close.assert_called_once()
