@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 import httpx2
 import openai
 import pytest
+from sqlalchemy.exc import OperationalError
 from sqlmodel import select
 
 from app import llm
@@ -200,7 +201,7 @@ def test_gone_model_is_skipped_for_a_week(ai, session, caplog, error):
     limit = blocked(session)["groq:writer-a"]
     assert limit.reason.startswith("model not available")
     assert limit.until.replace(tzinfo=UTC) - datetime.now(UTC) > timedelta(days=6)
-    assert "!!! Model groq:writer-a is unavailable" in caplog.text
+    assert "Model groq:writer-a is unavailable" in caplog.text
     assert "response_format" in ai.by_provider["groq"].calls[1]  # not mistaken for a JSON-mode issue
 
 
@@ -381,7 +382,7 @@ def test_token_logging_failure_never_breaks_the_ai_call(ai, monkeypatch):
     monkeypatch.setattr(llm, "exhausted_models", lambda: {})
 
     def broken_session():
-        raise RuntimeError("database is locked")
+        raise OperationalError("INSERT", {}, Exception("database is locked"))
 
     monkeypatch.setattr("app.db.new_session", broken_session)
     assert llm.chat_json("writer", "s", "u") == {"ok": 1}

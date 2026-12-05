@@ -20,16 +20,21 @@ import json
 import logging
 import re
 import time
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import openai
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, func, select
 
+from app import db, notify
 from app.config import settings
+from app.models import AppState, ModelLimit, TokenUsage
 
 log = logging.getLogger(__name__)
 
@@ -45,8 +50,13 @@ REASONING = {"openai/gpt-oss": "low", "qwen/qwen3": "none", "gemini-3": "low"}
 BACKOFF_SECONDS = (2, 4, 8)  # timeouts / connection problems: waits before retry 1, 2, 3
 RATE_LIMIT_WAIT = 20  # per-minute 429 without a Retry-After header
 MAX_RATE_LIMIT_WAIT = 60
+DAILY_LIMIT_WAIT = 600  # a 429 asking us to wait longer than this is a daily limit
+REQUEST_TIMEOUT_SECONDS = 60
 GONE_FOR = timedelta(days=7)  # a "not found" model is re-tried after this
+GONE_REASON = "model not available"
+MAX_REASON_CHARS = 300
 NETWORK_ERRORS = (openai.APITimeoutError, openai.APIConnectionError)
+Sleep = Callable[[float], None]
 
 
 class LLMError(Exception):
@@ -75,6 +85,21 @@ class Answer:
     model: str  # the "provider:model" that answered
 
 
+@dataclass
+class Request:
+    """One prompt, sent unchanged to each model of the chain until one answers."""
+
+    role: str
+    system: str
+    user: str
+    json_mode: bool
+    temperature: float
+
+    @property
+    def messages(self) -> list[dict[str, str]]:
+        return [{"role": "system", "content": self.system}, {"role": "user", "content": self.user}]
+
+
 # ---------- clients + chains ----------
 
 _clients: dict[str, openai.OpenAI] = {}
@@ -101,7 +126,9 @@ def get_client(provider: str) -> openai.OpenAI:
         raise LLMConfigError(f"{key_name} is empty. Add it to backend/.env.")
     if provider not in _clients:
         # max_retries=0: we do our own retries so we can log and control them.
-        _clients[provider] = openai.OpenAI(base_url=base_url, api_key=api_key, timeout=60, max_retries=0)
+        _clients[provider] = openai.OpenAI(
+            base_url=base_url, api_key=api_key, timeout=REQUEST_TIMEOUT_SECONDS, max_retries=0
+        )
     return _clients[provider]
 
 
@@ -134,7 +161,7 @@ def parse_json(text: str) -> dict:
     except json.JSONDecodeError:
         start, end = text.find("{"), text.rfind("}")
         if start == -1 or end <= start:
-            raise LLMFormatError(f"No JSON object in model output: {text[:120]!r}")
+            raise LLMFormatError(f"No JSON object in model output: {text[:120]!r}") from None
         try:
             data = json.loads(text[start : end + 1])
         except json.JSONDecodeError as exc:
@@ -185,7 +212,7 @@ def is_daily_limit(exc: Exception) -> bool:
     if MINUTE_RE.search(text):
         return False
     wait = retry_after(exc)
-    return wait is not None and wait > 600
+    return wait is not None and wait > DAILY_LIMIT_WAIT
 
 
 def is_model_gone(exc: Exception) -> bool:
@@ -212,67 +239,58 @@ def reset_time(provider: str, exc: Exception) -> datetime:
 # ---------- exhausted models (saved, so the scheduler, CLI and Dashboard agree) ----------
 
 
-def exhausted_models() -> dict[str, dict]:
-    """{spec: {"until", "reason"}} for models that are still blocked. {} if the DB is unavailable."""
-    try:
-        from app import db
-        from app.models import ModelLimit
+# A broken database must not stop an AI call, so these helpers log DB errors and carry on.
 
+
+def exhausted_models() -> dict[str, dict[str, Any]]:
+    """Return {spec: {"until", "reason"}} for models still blocked ({} if the DB is unavailable)."""
+    try:
         with db.new_session() as session:
             rows = session.exec(select(ModelLimit).where(ModelLimit.until > datetime.now(UTC))).all()
             return {r.spec: {"until": r.until, "reason": r.reason} for r in rows}
-    except Exception as exc:
+    except SQLAlchemyError as exc:
         log.warning("Could not read model limits: %s", type(exc).__name__)
         return {}
 
 
 def mark_exhausted(spec: str, until: datetime, reason: str) -> None:
-    log.warning(
-        "!!! Model %s is unavailable until %s UTC: %s", spec, until.strftime("%Y-%m-%d %H:%M"), reason
-    )
+    """Save that `spec` can't be used until `until`."""
+    log.warning("Model %s is unavailable until %s UTC: %s", spec, until.strftime("%Y-%m-%d %H:%M"), reason)
     try:
-        from app import db
-        from app.models import ModelLimit
-
         with db.new_session() as session:
             row = session.get(ModelLimit, spec) or ModelLimit(spec=spec, until=until, reason=reason)
-            row.until, row.reason, row.updated_at = until, reason[:300], datetime.now(UTC)
+            row.until, row.reason, row.updated_at = until, reason[:MAX_REASON_CHARS], datetime.now(UTC)
             session.add(row)
             session.commit()
-    except Exception as exc:
+    except SQLAlchemyError as exc:
         log.warning("Could not save model limit: %s", type(exc).__name__)
 
 
 def notify_all_exhausted(role: str) -> None:
-    """ONE message per role until the earliest reset (not one per job or per run)."""
+    """Send ONE message per role until the earliest reset (not one per job or per run)."""
+    resets = [v["until"] for spec, v in exhausted_models().items() if spec in chain(role)]
+    earliest = min(resets) if resets else datetime.now(UTC)
+    if earliest.tzinfo is None:
+        earliest = earliest.replace(tzinfo=UTC)
+    key = f"all_exhausted_{role}"
     try:
-        from app import db, notify
-        from app.models import AppState
-
-        limits = exhausted_models()
-        resets = [v["until"] for s, v in limits.items() if s in chain(role)]
-        earliest = min(resets) if resets else datetime.now(UTC)
-        key = f"all_exhausted_{role}"
         with db.new_session() as session:
             row = session.get(AppState, key)
             if row and row.value and row.value >= datetime.now(UTC).isoformat():
                 return  # already told you; that window hasn't ended yet
             row = row or AppState(key=key)
-            row.value = (
-                earliest.replace(tzinfo=UTC).isoformat()
-                if earliest.tzinfo is None
-                else earliest.isoformat()
-            )
+            row.value = earliest.isoformat()
             session.add(row)
             session.commit()
-        notify.notify(
-            "AI models exhausted",
-            f"All {role} models hit their daily free limit. Drafting stops until about "
-            f"{earliest.strftime('%H:%M')} UTC; remaining jobs wait for the next run. "
-            f"Add more models to {ROLES[role]} (or GEMINI_API_KEY) to keep going.",
-        )
-    except Exception as exc:
-        log.warning("Could not send the 'all exhausted' notification: %s", type(exc).__name__)
+    except SQLAlchemyError as exc:
+        log.warning("Could not save the 'all exhausted' notice: %s", type(exc).__name__)
+        return
+    notify.notify(
+        "AI models exhausted",
+        f"All {role} models hit their daily free limit. Drafting stops until about "
+        f"{earliest.strftime('%H:%M')} UTC; remaining jobs wait for the next run. "
+        f"Add more models to {ROLES[role]} (or GEMINI_API_KEY) to keep going.",
+    )
 
 
 # ---------- calling the models ----------
@@ -284,18 +302,21 @@ def complete(
     user: str,
     json_mode: bool = True,
     temperature: float = 0.3,
-    sleep=time.sleep,
-    exclude: set[str] | frozenset = frozenset(),
+    sleep: Sleep = time.sleep,
+    exclude: set[str] | frozenset[str] = frozenset(),
 ) -> Answer:
-    """Ask the first usable model of the role's chain. See the module docstring for the rules."""
+    """Ask the first usable model of the role's chain (rules in the module docstring)."""
     candidates = [s for s in chain(role) if s not in exclude]
     if not candidates:
         raise LLMConfigError(
             f"No {role} model left (the reviewer can't be the writer). "
             f"Add another model to {ROLES[role]} in backend/.env."
         )
+    request = Request(role, system, user, json_mode, temperature)
     limits = exhausted_models()
-    minute_limited, errors, no_key = [], [], []
+    minute_limited: list[str] = []
+    errors: list[str] = []
+    no_key: set[str] = set()
     for spec in candidates:
         if spec in limits:
             continue
@@ -304,45 +325,48 @@ def complete(
             errors.append(f"{spec}: unknown provider")
             continue
         if not has_key(provider):
-            no_key.append(PROVIDERS[provider][1])
+            no_key.add(PROVIDERS[provider][1])
             continue
         try:
-            text = _call_model(provider, model, spec, role, system, user, json_mode, temperature, sleep)
+            text = _call_model(provider, model, spec, request, sleep)
             return Answer(strip_think(text), spec)
         except _DailyLimit as exc:
             mark_exhausted(spec, reset_time(provider, exc.cause), f"daily limit: {_short(exc.cause)}")
         except _ModelGone as exc:
-            mark_exhausted(
-                spec,
-                datetime.now(UTC) + GONE_FOR,
-                f"model not available (update {ROLES[role]}): {_short(exc.cause)}",
-            )
+            reason = f"{GONE_REASON} (update {ROLES[role]}): {_short(exc.cause)}"
+            mark_exhausted(spec, datetime.now(UTC) + GONE_FOR, reason)
         except _MinuteLimit:
             minute_limited.append(spec)
         except LLMError as exc:  # auth error, server error, ... : try the next model
             log.warning("Model %s failed (%s), trying the next one", spec, exc)
             errors.append(f"{spec}: {exc}")
+    raise _no_answer_error(role, candidates, minute_limited, errors, no_key)
 
+
+def _no_answer_error(
+    role: str, candidates: list[str], minute_limited: list[str], errors: list[str], no_key: set[str]
+) -> LLMError:
+    """Pick the error that best explains why no model answered."""
     still_blocked = exhausted_models()
     usable = [s for s in candidates if split_spec(s)[0] in PROVIDERS and has_key(split_spec(s)[0])]
     if usable and all(s in still_blocked for s in usable):
         notify_all_exhausted(role)
-        raise LLMExhaustedError(
+        return LLMExhaustedError(
             f"All {role} models are at their daily limit (or unavailable). "
-            f"Remaining jobs wait for the next run."
+            "Remaining jobs wait for the next run."
         )
     if minute_limited:
-        raise LLMRateLimitError(
+        return LLMRateLimitError(
             f"Rate limit (429) on {', '.join(minute_limited)}. It will be tried again in the next run."
         )
     if errors:
-        raise LLMError(errors[-1][:300])
-    keys = " or ".join(sorted(set(no_key)))
-    raise LLMConfigError(f"{keys} is empty. Add it to backend/.env (Groq is free at console.groq.com).")
+        return LLMError(errors[-1][:MAX_REASON_CHARS])
+    keys = " or ".join(sorted(no_key))
+    return LLMConfigError(f"{keys} is empty. Add it to backend/.env (Groq is free at console.groq.com).")
 
 
 class _DailyLimit(Exception):
-    def __init__(self, cause):
+    def __init__(self, cause: openai.RateLimitError) -> None:
         self.cause = cause
 
 
@@ -351,19 +375,18 @@ class _MinuteLimit(Exception):
 
 
 class _ModelGone(Exception):
-    def __init__(self, cause):
+    def __init__(self, cause: openai.OpenAIError) -> None:
         self.cause = cause
 
 
-def _call_model(provider, model, spec, role, system, user, json_mode, temperature, sleep) -> str:
-    """One model: per-minute 429 -> wait + one retry; timeouts -> 2/4/8 s backoff."""
+def _call_model(provider: str, model: str, spec: str, request: Request, sleep: Sleep) -> str:
+    """Ask one model: per-minute 429 -> wait + one retry; timeouts -> 2/4/8 s backoff."""
     client = get_client(provider)
-    messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     rate_limited, network_tries = False, 0
     while True:
         started = time.monotonic()
         try:
-            text, usage = _create(client, model, messages, json_mode, temperature)
+            text, usage = _create(client, model, request)
         except openai.RateLimitError as exc:
             if is_daily_limit(exc):
                 raise _DailyLimit(exc) from exc
@@ -387,24 +410,22 @@ def _call_model(provider, model, spec, role, system, user, json_mode, temperatur
             if is_model_gone(exc):
                 raise _ModelGone(exc) from exc
             log.warning("Model %s failed: %s", spec, type(exc).__name__)
-            raise LLMError(f"{role} error ({spec}): {_short(exc)}") from exc
+            raise LLMError(f"{request.role} error ({spec}): {_short(exc)}") from exc
         else:
             tokens = record_usage(spec, usage)
-            log.info(
-                "LLM ok role=%s model=%s seconds=%.1f tokens=%s",
-                role,
-                spec,
-                time.monotonic() - started,
-                tokens,
-            )
+            elapsed = time.monotonic() - started
+            log.info("LLM ok role=%s model=%s seconds=%.1f tokens=%s", request.role, spec, elapsed, tokens)
             return text
 
 
-def _create(client, model, messages, json_mode, temperature):
-    """Returns (text, usage). If the model rejects JSON mode or reasoning_effort (400),
-    ask once more without those extras."""
-    kwargs = {"model": model, "messages": messages, "temperature": temperature}
-    if json_mode:
+def _create(client: openai.OpenAI, model: str, request: Request) -> tuple[str, Any]:
+    """Return (text, usage); retry once without JSON mode / reasoning_effort if the model rejects them."""
+    kwargs: dict[str, Any] = {
+        "model": model,
+        "messages": request.messages,
+        "temperature": request.temperature,
+    }
+    if request.json_mode:
         kwargs["response_format"] = {"type": "json_object"}
     effort = next((v for prefix, v in REASONING.items() if model.startswith(prefix)), None)
     if effort:
@@ -432,15 +453,15 @@ def _short(exc: Exception) -> str:
     return f"HTTP {status}: {message[:200]}" if status else message[:200]
 
 
-def chat(role: str, system: str, user: str, **kwargs) -> str:
+def chat(role: str, system: str, user: str, **kwargs: Any) -> str:
     return complete(role, system, user, **kwargs).text
 
 
-def chat_json(role: str, system: str, user: str, **kwargs) -> dict:
+def chat_json(role: str, system: str, user: str, **kwargs: Any) -> dict:
     return parse_json(complete(role, system, user, json_mode=True, **kwargs).text)
 
 
-def chat_json_model(role: str, system: str, user: str, **kwargs) -> tuple[dict, str]:
+def chat_json_model(role: str, system: str, user: str, **kwargs: Any) -> tuple[dict, str]:
     """Like chat_json, plus WHICH model answered ("provider:model")."""
     answer = complete(role, system, user, json_mode=True, **kwargs)
     return parse_json(answer.text), answer.model
@@ -448,20 +469,21 @@ def chat_json_model(role: str, system: str, user: str, **kwargs) -> tuple[dict, 
 
 # ---------- token usage ----------
 
-_tracker: contextvars.ContextVar = contextvars.ContextVar("token_tracker", default=None)
-
 
 @dataclass
 class TokenTracker:
-    calls: list = field(default_factory=list)  # (model, prompt, completion)
+    calls: list[tuple[str, int, int]] = field(default_factory=list)  # (model, prompt, completion)
 
     @property
     def total(self) -> int:
         return sum(p + c for _, p, c in self.calls)
 
 
+_tracker: contextvars.ContextVar[TokenTracker | None] = contextvars.ContextVar("token_tracker", default=None)
+
+
 @contextmanager
-def track_tokens():
+def track_tokens() -> Iterator[TokenTracker]:
     """Count the tokens of every AI call inside the `with` block (e.g. one draft)."""
     tracker = TokenTracker()
     token = _tracker.set(tracker)
@@ -475,7 +497,7 @@ def today() -> str:
     return datetime.now().astimezone().date().isoformat()  # your local calendar day
 
 
-def record_usage(model: str, usage) -> int | None:
+def record_usage(model: str, usage: Any) -> int | None:
     """Add this call's tokens to today's row for the model. Never breaks the AI call."""
     if usage is None:
         return None
@@ -486,9 +508,6 @@ def record_usage(model: str, usage) -> int | None:
     if tracker is not None:
         tracker.calls.append((model, prompt, completion))
     try:
-        from app import db
-        from app.models import TokenUsage
-
         # One atomic "insert, or add to the existing row" (safe with parallel threads).
         stmt = sqlite_insert(TokenUsage).values(
             day=today(),
@@ -510,7 +529,7 @@ def record_usage(model: str, usage) -> int | None:
         with db.new_session() as session:
             session.exec(stmt)
             session.commit()
-    except Exception as exc:  # logging tokens must never stop a draft
+    except SQLAlchemyError as exc:  # logging tokens must never stop a draft
         log.warning("Could not record token usage: %s", type(exc).__name__)
     return total
 
@@ -523,7 +542,7 @@ def model_statuses() -> list[dict]:
         provider = split_spec(spec)[0]
         roles = [r for r in ROLES if spec in chain(r)]
         if spec in limits:
-            state = "gone" if limits[spec]["reason"].startswith("model not available") else "exhausted"
+            state = "gone" if limits[spec]["reason"].startswith(GONE_REASON) else "exhausted"
         elif provider not in PROVIDERS or not has_key(provider):
             state = "no key"
         else:
@@ -542,8 +561,6 @@ def model_statuses() -> list[dict]:
 
 def usage_summary(session: Session, days: int = 7) -> dict:
     """Today's tokens per model, the last `days` days, and every model's state."""
-    from app.models import TokenUsage
-
     rows = session.exec(select(TokenUsage).where(TokenUsage.day == today()).order_by(TokenUsage.model)).all()
     per_day = session.exec(
         select(TokenUsage.day, func.sum(TokenUsage.total_tokens), func.sum(TokenUsage.requests))
