@@ -416,7 +416,7 @@ def test_facts_come_from_different_sources():
 
 def test_needles_understand_versions_and_generic_words():
     job = Job(email="a@b.co", email_domain="b.co", technology="Vue 3, REST APIs, Full Stack, HTML5")
-    needles = agent._needles(job, "")
+    needles = set().union(*map(agent._tech_needles, agent._post_techs(job, "")))
     assert {"vue", "rest", "html"} <= needles and not needles & {"full", "stack", "apis"}
 
 
@@ -433,7 +433,8 @@ def test_source_names():
     "bullets, problem",
     [
         (
-            "- Built BlogCraft with 8 CRUD endpoints\n- Skilled in HTML5, CSS3, and Python\n- BlogCraft again\n",
+            "- Built BlogCraft with 8 CRUD endpoints\n- Skilled in HTML5, CSS3, and Python\n"
+            "- BlogCraft again\n",
             "Bullet must name its project or company",
         ),
         ("- Built BlogCraft with 8 CRUD endpoints\n", "Needs exactly 3 bullets (has 1)"),
