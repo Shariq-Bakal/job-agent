@@ -384,3 +384,17 @@ def test_bangalore_and_hyderabad_onsite_pass(place):
 ])
 def test_other_cities_still_need_remote(post, passed):
     assert evaluate(post, allowed_locations=MY_PLACES).passed is passed
+
+
+# ---------- AI titles: full-stack AI is a developer job, pure AI/ML is not ----------
+
+@pytest.mark.parametrize("title", ["AI Engineer (Full Stack + AI)", "AI Full Stack Developer Intern",
+                                   "Full Stack AI Engineer", "AI-First Full Stack Engineer"])
+def test_full_stack_ai_titles_are_developer_roles(title):
+    assert f.title_problem(title) is None
+
+
+@pytest.mark.parametrize("title", ["AI Engineer", "AI/ML Engineer", "ML Engineer", "Data Scientist",
+                                   "Machine Learning Engineer (Full Stack)", "AI Developer"])
+def test_pure_ai_ml_titles_are_still_rejected(title):
+    assert f.title_problem(title).startswith("not a developer role")

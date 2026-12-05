@@ -477,7 +477,7 @@ def test_internship_flag_is_sent_to_the_writer():
 def test_prompts_tell_the_ai_to_keep_internships_and_be_honest():
     assert "internships" in agent.CLASSIFY_PROMPT.lower()
     assert "2+ years" in agent.WRITE_PROMPT and "grow with the team" in agent.WRITE_PROMPT
-    assert "internships count" in agent.REVIEW_PROMPT
+    assert "internships and full-stack AI roles count" in agent.REVIEW_PROMPT
 
 
 def test_one_bad_relevance_answer_does_not_reject_a_good_job(setup, session):
@@ -633,3 +633,19 @@ def test_candidate_line_follows_allowed_locations(monkeypatch):
     monkeypatch.setattr(agent.settings, "ALLOWED_LOCATIONS", "remote,srinagar,j&k,bangalore,hyd")
     line = agent._candidate_line()
     assert "Srinagar, J&K, Bangalore, HYD (India)" in line and "Remote" not in line.split("in ", 1)[1]
+
+
+@pytest.mark.parametrize("role, rejected", [("AI Engineer", True), ("Data Scientist", True),
+                                            ("AI Engineer (Full Stack + AI)", False)])
+def test_the_ais_title_is_checked_by_the_title_rule(setup, session, role, rejected):
+    # the post's own words pass the rules ("Full Stack Engineer"); the AI reads the real title
+    answers = [dict(CLASSIFY_OK, role=role)] + ([] if rejected else [WRITE_OK])
+    _, job = setup(writer=answers, reviewer=[] if rejected else [REVIEW_OK])
+    result = agent.run_pipeline(session, job.id)
+    assert result.rejected is rejected
+    if rejected:
+        assert job.reject_reason == f"not a developer role: {role} ({role})"
+
+
+def test_prompts_count_full_stack_ai_roles():
+    assert "full-stack AI roles" in agent.CLASSIFY_PROMPT and "full-stack AI roles count" in agent.REVIEW_PROMPT

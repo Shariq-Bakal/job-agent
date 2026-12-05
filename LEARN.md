@@ -1359,3 +1359,11 @@ AI's location ("Bengaluru (Hybrid)") or the post: a remote option means no reloc
 otherwise `polish()` adds "I am open to relocating to Bangalore." before "Available to join
 immediately.", and `code_checks(..., relocation=False)` fails a remote-job email that mentions
 relocating. `recheck_jobs --location` re-runs rules + AI on jobs rejected only for location.
+
+**AI titles.** "AI Engineer (Full Stack + AI)" or "AI Full Stack Developer" are full-stack jobs
+(like Job Agent's LLM work), so `filters.non_developer_word()` ignores "AI" in a title that
+also says Full Stack and has no ML / data-science words. Pure "AI Engineer", "AI/ML Engineer",
+"ML Engineer" and "Data Scientist" are still rejected. The same check now also runs on the
+AI's extracted title (`classify_and_check`), closing a gap: the rules only see titles they can
+find in the post, so "AI Engineer" could slip through when the post also said "Full Stack
+Engineer" somewhere. The classify and review prompts say the same thing, so all three layers agree.

@@ -20,7 +20,8 @@ from sqlmodel import Session, delete, select
 
 from app import llm
 from app.config import settings
-from app.filters import NOT_REMOTE_RE, detect_technologies, is_internship, normalize_text
+from app.filters import (NOT_REMOTE_RE, detect_technologies, is_internship, non_developer_word,
+                         normalize_text)
 from app.models import EmailDraft, Job, JobStatus, RawPost
 from app.old_sent import emailed_by_old_script
 
@@ -152,7 +153,8 @@ CLASSIFY_PROMPT = """Extract job details from a LinkedIn post and check if it fi
 "min_years":int|null,"location":str|null,"technologies":[str],"short_reason":str,
 "is_software_dev_role":bool,"matches_my_stack":bool,"location_ok":bool,"reason":str}
 is_software_dev_role: a software DEVELOPER job (not writer, QA-only, DevOps-only, data/ML, design, sales, HR, medical...).
-Developer internships and trainee roles count as developer jobs.
+Developer internships, trainee roles and full-stack AI roles ("AI Engineer (Full Stack + AI)")
+count as developer jobs; pure AI/ML, ML engineer and data science roles do not.
 matches_my_stack: the MAIN required skills are in the candidate's stack (not mainly Java/.NET/PHP/Go/mobile...).
 location_ok: remote/WFH, or onsite/hybrid in one of the CANDIDATE locations, or not stated.
 reason: one short sentence. Use null when unknown; never guess.
@@ -180,7 +182,8 @@ mentions their post and role; under 90 words; says "2+ years of experience"; use
 word for word if given; exactly 3 bullets, one per PROFILE.facts item (chosen for this job in code,
 don't penalise the choice), each naming its project or company (no mixed skill lists); no spam words; EVERY claim and number exists
 in PROFILE (list any that don't). job_fits_candidate: true only if JOB is a software developer
-role (internships count) whose main skills match PROFILE. For an internship the email must say
+role (internships and full-stack AI roles count; pure AI/ML or data science roles don't) whose
+main skills match PROFILE. For an internship the email must say
 honestly that the candidate has 2+ years of experience and wants to join and grow with the team. Then rewrite the email fixing every issue, keeping only
 true claims, the linking sentence, the 3 bullets, the GitHub link, the line "Available to join immediately.",
 "Resume attached." and the sign-off. Company name without ".com" / "Pvt Ltd".
@@ -659,7 +662,13 @@ def classify_and_check(job: Job, post_text: str) -> str | None:
         second = _apply_classification(job, classify_post(post_text))
         if second is None:
             log.info("Job %s: first relevance check said %r, second said OK: keeping it", job.id, reason)
-        return second
+        reason = second
+    if not reason and job.role:
+        # the rule filter only sees titles it can find in the post; the AI's title is checked too
+        # ("AI Engineer" in a post that also says "Full Stack Engineer" somewhere)
+        word = non_developer_word(job.role)
+        if word:
+            reason = f"not a developer role: {job.role} ({word})"[:300]
     return reason
 
 

@@ -352,11 +352,28 @@ def find_titles(text: str) -> list[str]:
     return list(dict.fromkeys(titles))
 
 
+FULL_STACK_RE = re.compile(r"\bfull[- ]?stack\b", re.IGNORECASE)
+ML_WORDS_RE = re.compile(r"\b(?:ml|machine learning|data scien\w*|deep learning|mlops|nlp|computer vision)\b",
+                         re.IGNORECASE)
+
+
+def non_developer_word(title: str) -> str | None:
+    """The word that makes this title a non-developer job ("Technical Writer" -> "Technical Writer"),
+    or None. "AI Engineer (Full Stack + AI)" / "AI Full Stack Developer" are full-stack jobs
+    (like the Job Agent LLM work), so their "AI" doesn't count; "AI/ML Engineer",
+    "ML Engineer", "Data Scientist" and a plain "AI Engineer" still do."""
+    check = title
+    if FULL_STACK_RE.search(title) and not ML_WORDS_RE.search(title):
+        check = re.sub(r"\bai\b", " ", title, flags=re.IGNORECASE)
+    match = NON_DEV_TITLE_RE.search(check)
+    return match.group(0).strip() if match else None
+
+
 def title_problem(title: str) -> str | None:
     """None if this title is a developer role on my stack, else why not."""
-    non_dev = NON_DEV_TITLE_RE.search(title)
+    non_dev = non_developer_word(title)
     if non_dev:
-        return f"not a developer role: {title} ({non_dev.group(0)})"
+        return f"not a developer role: {title} ({non_dev})"
     wrong = WRONG_STACK_RE.search(title)
     if wrong and not MY_TECH_RE.search(title):
         return f"wrong stack: {title} ({wrong.group(0)})"
