@@ -8,7 +8,18 @@ from sqlmodel import select
 
 from app import agent, llm
 from app.models import EmailDraft, Job, JobStatus, RawPost
-from tests.fakes import CLASSIFY_OK, GOOD_BODY, PROFILE, REVIEW_BAD, REVIEW_OK, WRITE_OK, install_llm
+from tests.fakes import (
+    AI_PART,
+    AI_WITH_OWN_SIGNOFF,
+    CLASSIFY_OK,
+    FOOTER,
+    GOOD_BODY,
+    PROFILE,
+    REVIEW_BAD,
+    REVIEW_OK,
+    WRITE_OK,
+    install_llm,
+)
 
 POST = "We are hiring a React Developer at Acme (1-3 years). Send CV to hr@acme.com"
 
@@ -99,12 +110,16 @@ def test_code_checks_allows_numbers_from_their_post():
 @pytest.mark.parametrize(
     "change, problem",
     [
-        (lambda b: b + " word" * 100, "words (max 100)"),
+        (lambda b: b.replace("I have 2+", "word " * 80 + "I have 2+"), "words before the footer (max 80)"),
         (lambda b: b.replace("Hi Asha", "Hi [Name]"), "placeholder"),
-        (lambda b: b + "\nThis is urgent!", "Spam-like word"),
-        (lambda b: b + "\nFree trial", "Spam-like word"),
-        (lambda b: b.replace("github.com/test", "my code"), "GitHub link is missing"),
-        (lambda b: b.replace("Resume attached.", ""), "Resume attached"),
+        (lambda b: b.replace("Hi Asha,", "Hi Asha, this is urgent!"), "Spam-like word"),
+        (lambda b: b.replace("Hi Asha,", "Hi Asha, free trial"), "Spam-like word"),
+        (lambda b: b.replace("github.com/test", "my code"), "footer"),
+        (lambda b: b.replace("Resume attached.", ""), "footer"),
+        (lambda b: b.replace("+91 1234567890\n", ""), "footer"),  # phone missing
+        (lambda b: b.replace("Test Person", "Test P."), "footer"),  # name changed
+        (lambda b: b + "\nP.S. call me", "footer"),  # text after the footer
+        (lambda b: b.replace("\n\n" + FOOTER, ""), "footer"),  # no footer at all
     ],
 )
 def test_code_checks_problems(change, problem):
@@ -113,7 +128,10 @@ def test_code_checks_problems(change, problem):
 
 
 def test_feel_free_is_not_spam():
-    assert agent.code_checks("s", GOOD_BODY + "\nFeel free to reach out.", PROFILE) == []
+    body = GOOD_BODY.replace(
+        "I have 2+ years of experience.", "I have 2+ years of experience. Feel free to reach out."
+    )
+    assert agent.code_checks("s", body, PROFILE) == []
 
 
 # ---------- run_pipeline ----------
@@ -383,7 +401,8 @@ FULL_PROFILE = {
 def test_profile_for_keeps_contact_and_the_best_facts():
     job = Job(email="a@b.co", email_domain="b.co", technology="React, Node.js")
     small = agent.profile_for(FULL_PROFILE, job, "We need a React + Node.js developer")
-    assert small["name"] == "Test Person" and small["github"] == "github.com/test"  # contact always
+    assert small["name"] == "Test Person"
+    assert not {"github", "phone", "linkedin"} & set(small)  # code writes them in the footer
     assert "summary" not in small and "education" not in small and "email" not in small
     assert "skills" not in small  # no loose skill lists to mash together
     facts = small["facts"]
@@ -588,11 +607,11 @@ def test_not_a_real_post_is_not_asked_twice(setup, session):
     "remove, problem",
     [
         ("I have 2+ years of experience.\n", 'Missing "2+ years of experience"'),
-        ("Available to join immediately.\n", 'Missing "Available to join immediately."'),
+        ("Available to join immediately.\n", "The fixed footer"),
     ],
 )
 def test_code_checks_require_years_and_availability(remove, problem):
-    assert problem in agent.code_checks("s", GOOD_BODY.replace(remove, ""), PROFILE)
+    assert any(p.startswith(problem) for p in agent.code_checks("s", GOOD_BODY.replace(remove, ""), PROFILE))
 
 
 @pytest.mark.parametrize(
@@ -611,21 +630,37 @@ def test_clean_company(raw, clean):
     assert agent.clean_company(raw) == clean
 
 
-def test_polish_cleans_company_and_adds_availability_but_keeps_urls():
+def test_polish_cleans_company_and_adds_the_fixed_footer():
     subject, body = agent.polish(
         "Application at Nexhopeithub.com",
-        "Role at Nexhopeithub.com and Foo Pvt Ltd.\nGitHub: github.com/x\nResume attached.\nMe",
+        "Role at Nexhopeithub.com and Foo Pvt Ltd.\n- Built BlogCraft\n"
+        "GitHub: github.com/x\nResume attached.\nMe",
         "Nexhopeithub.com",
+        FOOTER,
+        name="Me",
     )
     assert subject == "Application at Nexhopeithub"
-    assert "Nexhopeithub.com" not in body and "Pvt" not in body and "Foo." in body
-    assert "github.com/x" in body
-    assert body.index("Available to join immediately.") < body.index("Resume attached.")
+    assert (
+        body == "Role at Nexhopeithub and Foo.\n- Built BlogCraft\n\n" + FOOTER
+    )  # the AI's own lines dropped
 
 
-def test_polish_does_not_add_availability_twice():
-    _, body = agent.polish("s", GOOD_BODY, "Acme")
-    assert body.count("Available to join immediately") == 1
+def test_footer_is_written_by_code_and_never_twice():
+    assert agent.email_footer(PROFILE) == FOOTER
+    _, once = agent.polish("s", AI_WITH_OWN_SIGNOFF, "Acme", FOOTER, name="Test Person")
+    assert once == AI_PART + "\n\n" + FOOTER
+    _, again = agent.polish("s", once, "Acme", FOOTER, name="Test Person")
+    assert again == once  # polishing twice changes nothing
+    assert agent.code_checks("s", once, PROFILE) == []
+
+
+def test_footer_line_removal_keeps_bullets_and_the_opening_line():
+    ai = (
+        "Hi Asha,\nI am applying for the role and am available to join immediately.\n"
+        "- Built Job Agent, which reads LinkedIn posts (github.com/test/job-agent)\n"
+        "- Built BlogCraft\n- Built SecureParts\nThanks,\nTest Person"
+    )
+    assert agent.without_ai_footer(ai, "Test Person") == ai.rsplit("\nThanks,", 1)[0]
 
 
 def test_pipeline_saves_the_polished_email(setup, session):
@@ -638,7 +673,8 @@ def test_pipeline_saves_the_polished_email(setup, session):
     _, job = setup(writer=[CLASSIFY_OK, WRITE_OK], reviewer=[review])
     job.company = "Acme Pvt. Ltd."
     result = agent.run_pipeline(session, job.id)
-    assert "Available to join immediately." in result.v2.body and "Pvt" not in result.v2.body
+    assert result.v2.body.endswith(FOOTER) and "Pvt" not in result.v2.body
+    assert result.v2.body.count("Available to join immediately.") == 1
     assert json.loads(result.v2.reviewer_feedback)["code_check_problems"] == []
 
 
@@ -707,14 +743,14 @@ def test_no_matching_tech_means_no_link():
 
 
 def test_polish_adds_the_grow_line_for_internships_only():
-    _, intern = agent.polish("s", GOOD_BODY, "Acme", internship=True)
+    _, intern = agent.polish("s", GOOD_BODY, "Acme", FOOTER, internship=True)
     assert (
         "I have 2+ years of experience. I am applying because I want to join and grow with your team."
         in intern
     )
-    _, job = agent.polish("s", GOOD_BODY, "Acme", internship=False)
+    _, job = agent.polish("s", GOOD_BODY, "Acme", FOOTER, internship=False)
     assert "grow with" not in job
-    _, again = agent.polish("s", intern, "Acme", internship=True)
+    _, again = agent.polish("s", intern, "Acme", FOOTER, internship=True)
     assert again.count("grow with") == 1
 
 
@@ -740,17 +776,18 @@ def test_relocation_cities(location, post, cities):
     assert agent.relocation_cities(job, post) == cities
 
 
-def test_polish_adds_relocation_before_availability_once():
-    _, body = agent.polish("s", GOOD_BODY, "Acme", relocate_to=["Bangalore"])
-    assert "I am open to relocating to Bangalore.\nAvailable to join immediately." in body
-    _, again = agent.polish("s", body, "Acme", relocate_to=["Bangalore"])
-    assert again.count("relocating") == 1
-    _, two = agent.polish("s", GOOD_BODY, "Acme", relocate_to=["Bangalore", "Hyderabad"])
-    assert "I am open to relocating to Bangalore or Hyderabad." in two
+def test_footer_has_the_relocation_line_before_availability():
+    footer = agent.email_footer(PROFILE, ["Bangalore"])
+    assert "github.com/test\nI am open to relocating to Bangalore.\nAvailable to join immediately." in footer
+    ai = AI_PART.replace("I have 2+", "I am open to relocating.\nI have 2+")
+    _, body = agent.polish("s", ai, "Acme", footer)
+    assert body.count("relocating") == 1  # the AI's own relocation line is dropped
+    assert "Bangalore or Hyderabad." in agent.email_footer(PROFILE, ["Bangalore", "Hyderabad"])
+    assert agent.code_checks("s", body, PROFILE, relocation=True, footer=footer) == []
 
 
 def test_remote_job_email_must_not_mention_relocation():
-    body = GOOD_BODY.replace("Available to join", "I am open to relocating.\nAvailable to join")
+    body = GOOD_BODY.replace("I have 2+ years", "I am open to relocating and have 2+ years")
     assert any("Mentions relocation" in p for p in agent.code_checks("s", body, PROFILE, relocation=False))
     assert agent.code_checks("s", body, PROFILE, relocation=True) == []
 
@@ -869,9 +906,9 @@ def test_greeting_name(email, author, author_url, name):
 
 def test_polish_greets_by_name_and_cleans_characters():
     body = "Dear Hiring Manager,\n\nI built a full‑stack app.\nResume attached."
-    _, out = agent.polish("Application – Dev", body, "Acme", greet="Sathya")
+    _, out = agent.polish("Application – Dev", body, "Acme", FOOTER, greet="Sathya")
     assert out.startswith("Hi Sathya,\n\nI built a full-stack app.")
-    subject, no_name = agent.polish("Application – Dev", body, "Acme")
+    subject, no_name = agent.polish("Application – Dev", body, "Acme", FOOTER)
     assert subject == "Application - Dev" and no_name.startswith("Dear Hiring Manager,")
-    _, added = agent.polish("s", "I am applying.\nResume attached.", "Acme", greet="Asha")
+    _, added = agent.polish("s", "I am applying.\nResume attached.", "Acme", FOOTER, greet="Asha")
     assert added.startswith("Hi Asha,\n\nI am applying.")

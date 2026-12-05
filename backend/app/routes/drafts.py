@@ -76,7 +76,12 @@ def _problems_for(session: Session, draft: EmailDraft, job: Job | None) -> list[
     except agent.ProfileError as exc:
         return [str(exc)]
     raw = session.get(RawPost, job.raw_post_id) if job and job.raw_post_id else None
-    return agent.code_checks(draft.subject, draft.body, profile, raw.text if raw else "")
+    post = raw.text if raw else ""
+    relocate_to = agent.relocation_cities(job, post) if job else []
+    footer = agent.email_footer(profile, relocate_to)
+    return agent.code_checks(
+        draft.subject, draft.body, profile, post, relocation=bool(relocate_to), footer=footer
+    )
 
 
 @router.post("/jobs/{job_id}/approve", response_model=Job)

@@ -173,10 +173,10 @@ reason: one short sentence. Use null when unknown; never guess.
 WRITE_PROMPT = (
     """Write a short job application email for the candidate in PROFILE.
 - Only facts from PROFILE. Never invent numbers, tools or results.
-- Body under 90 words, in this order: greeting; one line naming the role and saying
+- Body under 70 words, in this order: greeting; one line naming the role and saying
   "2+ years of experience"; the PROFILE.link sentence word for word (if given); exactly 3 "- "
-  bullets; the GitHub link; "Available to join immediately."; "Resume attached."; sign-off:
-  name, phone, LinkedIn (one per line).
+  bullets. STOP after the bullets: no GitHub link, no availability or resume line, no sign-off,
+  no name or phone. Code adds the same footer to every email.
 - Bullets: one per item of PROFILE.facts, in order. Each rewrites exactly ONE item of
   PROFILE.facts in max 14 words and names its project or company (from "from"), like
   "Built <project>, a <what it is> with <its tech>". Never mix skills from different facts
@@ -191,15 +191,15 @@ JSON only: {"subject":str,"body":str}
 )
 
 REVIEW_PROMPT = """Strictly review this job application email against JOB and PROFILE:
-mentions their post and role; under 90 words; says "2+ years of experience"; uses PROFILE.link
+mentions their post and role; under 70 words; says "2+ years of experience"; uses PROFILE.link
 word for word if given; exactly 3 bullets, one per PROFILE.facts item (chosen for this job in code,
 don't penalise the choice), each naming its project or company (no mixed skill lists); no spam words; EVERY claim and number exists
 in PROFILE (list any that don't). job_fits_candidate: true only if JOB is a software developer
 role (internships and full-stack AI roles count; pure AI/ML or data science roles don't) whose
 main skills match PROFILE. For an internship the email must say
 honestly that the candidate has 2+ years of experience and wants to join and grow with the team. Then rewrite the email fixing every issue, keeping only
-true claims, the linking sentence, the 3 bullets, the GitHub link, the line "Available to join immediately.",
-"Resume attached." and the sign-off. Company name without ".com" / "Pvt Ltd".
+the greeting, the opening line, true claims, the linking sentence and the 3 bullets. End after the bullets: no GitHub link,
+availability, resume line or sign-off (code adds a fixed footer; don't penalise their absence). Company name without ".com" / "Pvt Ltd".
 JSON only: {"score":1-10,"job_fits_candidate":bool,"issues":[str],"made_up_claims":[str],\
 "improved_subject":str,"improved_body":str}"""  # noqa: E501 (prompt text kept exactly as tuned)
 
@@ -213,8 +213,8 @@ Your improved version still failed these automatic checks. Fix ALL of them:
 
 CLASSIFY_POST_CHARS = 1500  # was 4000
 WRITE_POST_CHARS = 1000  # was 3000
-CONTACT_KEYS = ("name", "title", "phone", "linkedin", "github", "location", "years_experience",
-                "notice_period", "currently_employed")  # fmt: skip
+# GitHub, phone and LinkedIn are not here: code writes them in the fixed footer.
+CONTACT_KEYS = ("name", "title", "location", "years_experience", "notice_period", "currently_employed")
 HASHTAG_RE = re.compile(r"#\w+")
 
 
@@ -513,18 +513,67 @@ def clean_company(name: str | None) -> str | None:
 
 
 AVAILABLE_LINE = "Available to join immediately."
+RESUME_LINE = "Resume attached."
 REQUIRED_PHRASES = {
     "2+ years of experience": re.compile(r"\b2\+\s*years of experience\b", re.IGNORECASE),
-    AVAILABLE_LINE: re.compile(r"available to join immediately", re.IGNORECASE),
 }
+# A whole line the AI may still write that belongs in the footer: dropped before the footer is added.
+AI_FOOTER_LINE_RE = re.compile(
+    r"^\s*(?:"
+    r"(?:github|linkedin):?\s*\S*(?:github\.com|linkedin\.com)\S*"  # "GitHub: github.com/x"
+    r"|\S*(?:github\.com|linkedin\.com)\S*"  # a bare link
+    r"|(?:i am |i'm )?available to join immediately\.?"
+    r"|(?:my )?resume (?:is )?attached\.?"
+    r"|(?:i am |i'm )?open to relocat\w*[^.\n]*\.?"
+    r"|(?:best |kind |warm )?(?:regards|sincerely|thanks|thank you|cheers)\W*"
+    r"|\+?\d[\d\s()-]{7,}"  # a phone number
+    r")\s*$",
+    re.IGNORECASE,
+)
+
+
+def email_footer(profile: dict, relocate_to: list[str] | None = None) -> str:
+    """The same footer for every email, written by code, never by the AI:
+    GitHub, the relocation line (if needed), availability, "Resume attached.", then
+    name, phone and LinkedIn."""
+    top = [
+        profile.get("github"),
+        relocation_line(relocate_to) if relocate_to else None,
+        AVAILABLE_LINE,
+        RESUME_LINE,
+    ]
+    sign = [profile.get("name"), profile.get("phone"), profile.get("linkedin")]
+    return "\n".join(filter(None, top)) + "\n\n" + "\n".join(filter(None, sign))
+
+
+def without_ai_footer(body: str, name: str | None = None) -> str:
+    """The AI's part only: everything after its last bullet, and any footer-like line
+    (links, availability, resume, relocation, sign-off, phone, the candidate's name), removed."""
+    lines = body.rstrip().split("\n")
+    bullets = [i for i, line in enumerate(lines) if BULLET_RE.match(line)]
+    if bullets:
+        lines = lines[: bullets[-1] + 1]
+    kept = [
+        line
+        for line in lines
+        if BULLET_RE.match(line)
+        or not (AI_FOOTER_LINE_RE.match(line) or (name and line.strip().strip(",") == name))
+    ]
+    return "\n".join(kept).rstrip()
+
+
+def split_footer(body: str, footer: str) -> tuple[str, bool]:
+    """(the part before the footer, whether the body ends with exactly this footer)."""
+    text = body.rstrip()
+    if text.endswith(footer):
+        return text[: -len(footer)].rstrip(), True
+    return text, False
 
 
 GROW_LINE = "I am applying because I want to join and grow with your team."
 GROW_RE = re.compile(r"grow with", re.IGNORECASE)
 RELOCATE_RE = re.compile(r"relocat", re.IGNORECASE)
 YEARS_LINE_RE = re.compile(r"^.*2\+\s*years of experience.*$", re.IGNORECASE | re.MULTILINE)
-RESUME_LINE_RE = re.compile(r"^.*resume attached.*$", re.IGNORECASE | re.MULTILINE)
-AVAILABLE_LINE_RE = re.compile(r"^.*available to join immediately.*$", re.IGNORECASE | re.MULTILINE)
 
 
 # Characters models like to use that look odd in a plain-text email (or in some mail apps).
@@ -600,28 +649,22 @@ def set_greeting(body: str, name: str) -> str:
     return f"Hi {name},\n\n{body.lstrip()}"
 
 
-def _insert_before_line(body: str, line_re: re.Pattern[str], text: str) -> str:
-    """Put `text` on its own line before the first line matching line_re (unchanged if none)."""
-    match = line_re.search(body)
-    return body[: match.start()] + text + "\n" + body[match.start() :] if match else body
-
-
 def polish(
     subject: str,
     body: str,
     company: str | None,
+    footer: str,
     internship: bool = False,
-    relocate_to: list[str] | None = None,
     greet: str | None = None,
+    name: str | None = None,
 ) -> tuple[str, str]:
     """Small fixes in code, after the AI (cheaper and surer than another AI round):
     - "Hi <name>," when we know the recruiter's first name (greeting_name)
     - plain characters: special hyphens/dashes, curly quotes and odd spaces -> keyboard ones
     - the company name without ".com" / "Pvt Ltd" noise
-    - "Available to join immediately." added before "Resume attached." if it is missing
     - internships: the honest "join and grow with your team" line, after the "2+ years" line
-    - onsite/hybrid Bangalore/Hyderabad jobs: "I am open to relocating to <city>." before
-      "Available to join immediately." """
+    - the fixed footer (email_footer) after the bullets; whatever the AI wrote there is dropped.
+      name: the candidate's name, so a sign-off the AI wrote anyway is dropped too."""
     clean = clean_company(company)
     for raw in filter(None, {company, BRACKETED_RE.sub("", company or "").strip()}):
         if clean and raw != clean:
@@ -630,13 +673,10 @@ def polish(
     body = BODY_LEGAL_SUFFIX_RE.sub("", body)
     if internship and not GROW_RE.search(body) and (years := YEARS_LINE_RE.search(body)):
         body = body[: years.end()] + " " + GROW_LINE + body[years.end() :]
-    if not REQUIRED_PHRASES[AVAILABLE_LINE].search(body):
-        body = _insert_before_line(body, RESUME_LINE_RE, AVAILABLE_LINE)
-    if relocate_to and not RELOCATE_RE.search(body):
-        body = _insert_before_line(body, AVAILABLE_LINE_RE, relocation_line(relocate_to))
+    body = without_ai_footer(body, name)
     if greet:
         body = set_greeting(body, greet)
-    return plain_text(subject), plain_text(body)
+    return plain_text(subject), plain_text(body) + "\n\n" + footer
 
 
 def _job_summary(job: Job) -> dict:
@@ -698,7 +738,7 @@ SPAM_RE = re.compile(
     r"\brisk[- ]free\b|\bclick here\b|!!+",
     re.IGNORECASE,
 )
-MAX_WORDS = 100  # the prompt asks for ~90
+MAX_WORDS = 80  # before the footer; the prompt asks for under 70
 FEEL_FREE_RE = re.compile(r"feel free", re.IGNORECASE)  # polite, not the spam word "free"
 BULLET_RE = re.compile(r"\s*[-•*]\s")
 BULLETS_NEEDED = 3
@@ -709,16 +749,28 @@ def _numbers(text: str) -> set[str]:
 
 
 def code_checks(
-    subject: str, body: str, profile: dict, allowed_text: str = "", relocation: bool | None = None
+    subject: str,
+    body: str,
+    profile: dict,
+    allowed_text: str = "",
+    relocation: bool | None = None,
+    footer: str | None = None,
 ) -> list[str]:
     """Return a list of problems (empty list = OK).
 
     allowed_text: their post. Numbers from it may be quoted ("your 1-3 years role").
-    relocation: False = a remote / local job, so the email must not talk about relocating."""
+    relocation: False = a remote / local job, so the email must not talk about relocating.
+    footer: the fixed footer (email_footer); the email must end with exactly it."""
     problems = []
-    words = len(body.split())
+    footer = footer or email_footer(profile)
+    ai_part, has_footer = split_footer(body, footer)
+    if not has_footer:
+        problems.append(
+            "The fixed footer (GitHub, availability, resume, name, phone, LinkedIn) is missing or changed"
+        )
+    words = len(ai_part.split())
     if words > MAX_WORDS:
-        problems.append(f"Body has {words} words (max {MAX_WORDS})")
+        problems.append(f"Body has {words} words before the footer (max {MAX_WORDS})")
     full = f"{subject}\n{body}"
     if placeholder := PLACEHOLDER_RE.search(full):
         problems.append(f"Looks like a placeholder: {placeholder.group(0)!r}")
@@ -745,11 +797,6 @@ def code_checks(
         problems.append("Mentions relocation, but this job is remote or local: remove it")
     if level := FALSE_LEVEL_RE.search(full):
         problems.append(f"Wrong experience level (you have 2+ years): {level.group(0)!r}")
-    github = (profile.get("github") or "").lower()
-    if github and github not in body.lower():
-        problems.append("GitHub link is missing")
-    if "resume" not in body.lower():
-        problems.append('Missing "Resume attached"')
     return problems
 
 
@@ -844,10 +891,11 @@ def _review_with_reflection(
     Returns (review, model used, problems still left).
     """
     relocate_to = relocation_cities(job, post_text)
+    footer = email_footer(full_profile, relocate_to)
 
     def review_and_check(problems: list[str] | None) -> tuple[Review, str, list[str]]:
         review, model_used = review_email(v1, job, profile, problems, writer=writer)
-        _polish_review(review, job, relocate_to, greet)
+        _polish_review(review, job, footer, greet, full_profile.get("name"))
         # code_checks use the FULL profile: any true number is allowed.
         left = code_checks(
             review.improved_subject,
@@ -855,6 +903,7 @@ def _review_with_reflection(
             full_profile,
             post_text,
             relocation=bool(relocate_to),
+            footer=footer,
         )
         return review, model_used, left
 
@@ -887,16 +936,17 @@ def _apply_classification(job: Job, c: Classification) -> str | None:
 
 
 def _polish_review(
-    review: Review, job: Job, relocate_to: list[str] | None = None, greet: str | None = None
+    review: Review, job: Job, footer: str, greet: str | None = None, name: str | None = None
 ) -> None:
     """Apply polish() to the reviewer's improved subject and body, in place."""
     review.improved_subject, review.improved_body = polish(
         review.improved_subject,
         review.improved_body,
         job.company,
+        footer,
         internship=is_internship(job.role),
-        relocate_to=relocate_to,
         greet=greet,
+        name=name,
     )
 
 

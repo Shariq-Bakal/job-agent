@@ -29,7 +29,11 @@ def measure_job(session, job: Job) -> dict:
         profile = agent.profile_for(full_profile, probe, post)
         v1, writer = agent.write_email(probe, profile, post)
         review, reviewer = agent.review_email(v1, probe, profile, writer=writer)
-        problems = agent.code_checks(review.improved_subject, review.improved_body, full_profile, post)
+        footer = agent.email_footer(full_profile, agent.relocation_cities(probe, post))
+        agent._polish_review(review, probe, footer, name=full_profile.get("name"))
+        problems = agent.code_checks(
+            review.improved_subject, review.improved_body, full_profile, post, footer=footer
+        )
         rounds = 1
         if problems:
             review, reviewer = agent.review_email(v1, probe, profile, problems, writer=writer)

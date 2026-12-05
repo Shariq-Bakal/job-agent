@@ -117,16 +117,25 @@ CLASSIFY_OK = {
     "reason": "Remote React developer role",
 }
 
-GOOD_BODY = (
+# What the AI writes: greeting, opening, 3 bullets. Code adds FOOTER (agent.email_footer(PROFILE)).
+AI_PART = (
     "Hi Asha,\nI saw your LinkedIn post about the React Developer role at Acme.\n"
     "I have 2+ years of experience.\n"
     "- Built BlogCraft with 8 CRUD endpoints\n- ~75% route coverage with Jest on BlogCraft\n"
-    "- Deployed BlogCraft with a React front end\nGitHub: github.com/test\nAvailable to join immediately.\n"
-    "Resume attached.\n"
+    "- Deployed BlogCraft with a React front end"
+)
+FOOTER = (
+    "github.com/test\nAvailable to join immediately.\nResume attached.\n\n"
     "Test Person\n+91 1234567890\nlinkedin.com/in/test"
 )
+GOOD_BODY = AI_PART + "\n\n" + FOOTER  # a finished email
+# An AI that still writes its own sign-off anyway: polish() drops it and adds FOOTER.
+AI_WITH_OWN_SIGNOFF = (
+    AI_PART + "\nGitHub: github.com/test\nAvailable to join immediately.\nResume attached.\n"
+    "Best regards,\nTest Person\n+91 1234567890\nlinkedin.com/in/test"
+)
 
-WRITE_OK = {"subject": "React Developer application", "body": GOOD_BODY.replace("~75% route", "route")}
+WRITE_OK = {"subject": "React Developer application", "body": AI_PART.replace("~75% route", "route")}
 
 REVIEW_OK = {
     "score": 8,
@@ -134,7 +143,7 @@ REVIEW_OK = {
     "issues": ["could be shorter"],
     "made_up_claims": [],
     "improved_subject": "Application: React Developer (your post)",
-    "improved_body": GOOD_BODY,
+    "improved_body": AI_WITH_OWN_SIGNOFF,
 }
 
-REVIEW_BAD = dict(REVIEW_OK, improved_body=GOOD_BODY.replace("8 CRUD", "90% faster, 8 CRUD"))
+REVIEW_BAD = dict(REVIEW_OK, improved_body=AI_PART.replace("8 CRUD", "90% faster, 8 CRUD"))
