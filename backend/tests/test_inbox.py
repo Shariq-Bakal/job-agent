@@ -318,7 +318,8 @@ def make_reply(session, sent):
     return reply
 
 
-def test_replies_list_edit_and_dry_run_send(setup, client, session, capsys):
+def test_replies_list_edit_and_dry_run_send(setup, client, session, caplog):
+    caplog.set_level("INFO")
     _, sent, _, _ = setup
     reply = make_reply(session, sent)
     r = client.get("/replies")
@@ -332,7 +333,7 @@ def test_replies_list_edit_and_dry_run_send(setup, client, session, capsys):
 
     r = client.post(f"/replies/{reply.id}/send")
     assert r.status_code == 200 and r.json()["reply"]["draft_status"] == "dry_run"
-    assert "[DRY RUN] would send ANSWER to hr@acme.com" in capsys.readouterr().out
+    assert "[DRY RUN] would send ANSWER to hr@acme.com" in caplog.text
 
 
 def test_real_send_answer_is_threaded(setup, client, session, monkeypatch):

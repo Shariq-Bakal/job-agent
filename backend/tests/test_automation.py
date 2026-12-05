@@ -126,7 +126,8 @@ def last_run(session):
     return session.exec(select(AutomationRun).order_by(AutomationRun.id.desc())).first()
 
 
-def test_full_cycle_scrapes_drafts_and_auto_sends_in_dry_run(world, session, capsys):
+def test_full_cycle_scrapes_drafts_and_auto_sends_in_dry_run(world, session, caplog):
+    caplog.set_level("INFO")
     run_id = automation.run_cycle("manual", world())
     run = last_run(session)
     assert run.id == run_id and run.ok is True and run.finished_at is not None
@@ -138,7 +139,7 @@ def test_full_cycle_scrapes_drafts_and_auto_sends_in_dry_run(world, session, cap
     assert FakeSMTP.instances == []  # DRY_RUN: Gmail never touched
     app = session.exec(select(Application)).one()
     assert app.status == ApplicationStatus.dry_run and app.message_id
-    assert "[DRY RUN] would send to hr@acme.com" in capsys.readouterr().out
+    assert "[DRY RUN] would send to hr@acme.com" in caplog.text
 
 
 def test_low_score_waits_for_you(world, session):

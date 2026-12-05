@@ -126,12 +126,13 @@ def test_waits_between_new_emails_and_followups(session, cfg, engine):  # noqa: 
     assert len(waits) == 2 and all(45 <= w <= 120 for w in waits)  # before each follow-up
 
 
-def test_dry_run_followup_is_printed_not_sent(session, cfg, engine, capsys):  # noqa: F811
+def test_dry_run_followup_is_printed_not_sent(session, cfg, engine, caplog):  # noqa: F811
+    caplog.set_level("INFO")
     cfg(DRY_RUN=True)
     app = sent_app(session, "hr@acme.com", days_ago=6, status=ApplicationStatus.dry_run)
     status = run()
     assert status.followups_sent == 1 and FakeSMTP.instances == []
-    assert "[DRY RUN] would send FOLLOW-UP to hr@acme.com" in capsys.readouterr().out
+    assert "[DRY RUN] would send FOLLOW-UP to hr@acme.com" in caplog.text
     session.refresh(app)
     assert app.follow_up_sent_at is not None
 

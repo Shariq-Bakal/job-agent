@@ -2,6 +2,7 @@
 
 import smtplib
 from datetime import UTC, datetime, timedelta
+from typing import ClassVar
 
 import pytest
 from sqlmodel import select
@@ -13,7 +14,7 @@ from app.models import Application, ApplicationStatus, EmailDraft, Job, JobStatu
 class FakeSMTP:
     """Stands in for smtplib.SMTP. `fail` maps an address to the exception to raise."""
 
-    instances = []
+    instances: ClassVar[list] = []
 
     def __init__(self, host, port, timeout=None, fail=None, login_error=None):
         self.host, self.port = host, port
@@ -125,12 +126,15 @@ def test_real_send_uses_one_connection_and_records_followup(session, cfg, engine
     assert a.status == JobStatus.sent
 
 
-def test_dry_run_never_connects(session, cfg, engine, capsys):
+def test_dry_run_never_connects(session, cfg, engine, caplog):
+    caplog.set_level("INFO")
     cfg(DRY_RUN=True, GMAIL_ADDRESS="", GMAIL_APP_PASSWORD="")
     job = approved_job(session, "a@acme.com")
     status = run()
     assert status.sent == 1 and FakeSMTP.instances == []
-    assert "[DRY RUN] would send to a@acme.com" in capsys.readouterr().out
+    assert "[DRY RUN] would send to a@acme.com" in caplog.text
+    draft_body = mailer.latest_v2(session, job.id).body
+    assert draft_body not in caplog.text  # logs never hold the email text
     row = apps(session)[0]
     assert row.status == ApplicationStatus.dry_run and row.follow_up_on is not None
     session.refresh(job)

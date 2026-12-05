@@ -70,13 +70,13 @@ def send_test(to: str, job_id: int | None = None, confirm=input, smtp_factory=sm
         job = session.get(Job, draft.job_id)
         subject = f"[TEST] {draft.subject}"
         msg = mailer.build_message(
-            to, subject, draft.body, settings.resume_file, settings.GMAIL_ADDRESS, mailer._sender_name()
+            to, subject, draft.body, settings.resume_file, settings.GMAIL_ADDRESS, mailer.sender_name()
         )
     print(f"Job #{job.id}: {job.role} | {job.company}  (score {draft.reviewer_score})")
     print(f"From: {msg['From']}\nTo: {to}\nSubject: {subject}\n\n{draft.body}\n")
     print(f"Attachment: {settings.resume_file.name} ({settings.resume_file.stat().st_size // 1024} KB, PDF)")
     print(
-        f"(The recruiter {job.email} is NOT emailed. DRY_RUN={settings.DRY_RUN} is ignored for this one email.)"
+        f"(The recruiter {job.email} is NOT emailed. DRY_RUN={settings.DRY_RUN} is ignored for this email.)"
     )
     if confirm(f"\nSend this ONE real email to {to}? [y/N] ").strip().lower() not in ("y", "yes"):
         return "cancelled"

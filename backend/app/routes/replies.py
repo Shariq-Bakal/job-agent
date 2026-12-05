@@ -78,10 +78,7 @@ def send_answer(reply_id: int, session: Session = Depends(db.get_session)):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="Write an answer first")
     msg = inbox.build_answer(reply, reply.draft_subject, reply.draft_body)
     if settings.DRY_RUN:
-        print(
-            f"\n[DRY RUN] would send ANSWER to {reply.from_email}\nSubject: {msg['Subject']}\n"
-            f"In-Reply-To: {msg['In-Reply-To']}\n{reply.draft_body}\n"
-        )
+        mailer.log_dry_run("ANSWER", reply.from_email, msg["Subject"])
         reply.draft_status = "dry_run"
     else:
         if not (settings.GMAIL_ADDRESS and settings.GMAIL_APP_PASSWORD):
