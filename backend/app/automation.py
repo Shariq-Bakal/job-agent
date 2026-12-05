@@ -13,14 +13,17 @@ Rules:
       bounce rate > MAX_BOUNCE_RATE in 24 h -> sending paused
 """
 
+import argparse
 import imaplib
 import json
 import logging
 import smtplib
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -35,6 +38,12 @@ log = logging.getLogger(__name__)
 
 CYCLE_JOB, SUMMARY_JOB = "cycle", "daily_summary"
 ENABLED, SCRAPE_PAUSED, SEND_PAUSED = "scheduler_enabled", "scrape_paused", "send_paused"
+MISFIRE_GRACE_SECONDS = 600  # a cycle missed while the laptop slept still runs if <10 min late
+MAX_STEP_ERROR_CHARS = 300
+MAX_GATE_REASON_CHARS = 500
+MAX_RUN_ERROR_CHARS = 1000
+RECENT_RUNS_SHOWN = 5
+NOT_A_RECRUITER_ANSWER = ["auto_reply", "bounce"]
 
 _cycle_lock = threading.Lock()
 scheduler: BackgroundScheduler | None = None
@@ -44,21 +53,33 @@ scheduler: BackgroundScheduler | None = None
 class Deps:
     """The outside world. Tests replace these with fakes."""
 
-    smtp_factory: object = smtplib.SMTP
-    imap_factory: object = imaplib.IMAP4_SSL
-    wait: object = None  # delay between emails (None = mailer's stoppable wait)
-    scrape_sleep: object = time.sleep
+    smtp_factory: mailer.SmtpFactory = smtplib.SMTP
+    imap_factory: type[imaplib.IMAP4] = imaplib.IMAP4_SSL
+    wait: mailer.Wait | None = None  # delay between emails (None = mailer's stoppable wait)
+    scrape_sleep: Callable[[float], None] = time.sleep
+
+
+StepResult = dict[str, Any]
 
 
 # ---------- small saved settings (on/off, paused reasons) ----------
 
 
 def get_state(session: Session, key: str) -> str | None:
+    """One saved value from the AppState table (None if unset)."""
     row = session.get(AppState, key)
     return row.value if row else None
 
 
+def get_states(session: Session, keys: list[str]) -> dict[str, str | None]:
+    """Several saved values in ONE query."""
+    rows = session.exec(select(AppState).where(AppState.key.in_(keys))).all()
+    values = {row.key: row.value for row in rows}
+    return {key: values.get(key) for key in keys}
+
+
 def set_state(session: Session, key: str, value: str | None) -> None:
+    """Save one value in the AppState table."""
     row = session.get(AppState, key) or AppState(key=key)
     row.value = value
     session.add(row)
@@ -103,11 +124,12 @@ def auto_send_decision(v2: EmailDraft, v1: EmailDraft | None = None) -> tuple[bo
 
 
 def apply_gate(session: Session, job: Job, v2: EmailDraft, v1: EmailDraft | None = None) -> str:
+    """Approve the job for auto-send, or park it in needs_review with the reasons."""
     ok, reasons = auto_send_decision(v2, v1)
     if ok:
         job.status, job.reject_reason = JobStatus.approved, None
     else:
-        job.status, job.reject_reason = JobStatus.needs_review, "; ".join(reasons)[:500]
+        job.status, job.reject_reason = JobStatus.needs_review, "; ".join(reasons)[:MAX_GATE_REASON_CHARS]
     session.add(job)
     session.commit()
     return "auto_approved" if ok else "needs_review"
@@ -116,7 +138,8 @@ def apply_gate(session: Session, job: Job, v2: EmailDraft, v1: EmailDraft | None
 # ---------- the steps of one cycle ----------
 
 
-def step_scrape(deps: Deps) -> dict:
+def step_scrape(deps: Deps) -> StepResult:
+    """Scrape LinkedIn unless paused; pause scraping if LinkedIn shows a login/captcha page."""
     with db.new_session() as session:
         paused = get_state(session, SCRAPE_PAUSED)
     if paused:
@@ -146,8 +169,15 @@ def step_scrape(deps: Deps) -> dict:
     return result
 
 
-def step_draft(deps: Deps) -> dict:
-    counts = {"drafted": 0, "rejected_by_ai": 0, "auto_approved": 0, "needs_review": 0, "failed": 0}
+def step_draft(deps: Deps) -> StepResult:
+    """Draft up to MAX_DRAFTS_PER_RUN new jobs; with AUTO_SEND, run each through the gate."""
+    counts: StepResult = {
+        "drafted": 0,
+        "rejected_by_ai": 0,
+        "auto_approved": 0,
+        "needs_review": 0,
+        "failed": 0,
+    }
     with db.new_session() as session:
         job_ids = session.exec(
             select(Job.id)
@@ -181,7 +211,8 @@ def step_draft(deps: Deps) -> dict:
     return counts
 
 
-def step_replies(deps: Deps) -> dict:
+def step_replies(deps: Deps) -> StepResult:
+    """Check Gmail for replies; pause sending if the IMAP login is refused."""
     try:
         result = inbox.check_inbox(deps.imap_factory)
     except inbox.InboxConfigError as exc:
@@ -201,7 +232,8 @@ def step_replies(deps: Deps) -> dict:
     return result
 
 
-def step_send(deps: Deps) -> dict:
+def step_send(deps: Deps) -> StepResult:
+    """Send approved jobs and due follow-ups (only with AUTO_SEND, and not while paused)."""
     if not settings.AUTO_SEND:
         return {"skipped": "AUTO_SEND is off (approve and send from the Dashboard)"}
     with db.new_session() as session:
@@ -265,59 +297,67 @@ def run_cycle(trigger: str = "schedule", deps: Deps | None = None) -> int | None
             session.commit()
             run_id = run.id
         log.info(
-            "=== Cycle %s started (%s) DRY_RUN=%s AUTO_SEND=%s",
+            "Cycle %s started (%s) DRY_RUN=%s AUTO_SEND=%s",
             run_id,
             trigger,
             settings.DRY_RUN,
             settings.AUTO_SEND,
         )
-        results, errors = {}, []
-        for name, step in STEPS:
-            started = time.monotonic()
-            try:
-                results[name] = step(deps)
-            except Exception as exc:  # one broken step must not stop the others
-                log.exception("Step %s failed", name)
-                results[name] = {"error": f"{type(exc).__name__}: {exc}"[:300]}
-            results[name]["seconds"] = round(time.monotonic() - started, 1)
-            if "error" in results[name]:
-                errors.append(f"{name}: {results[name]['error']}")
-            log.info("Step %-7s %s", name, results[name])
-        with db.new_session() as session:
-            run = session.get(AutomationRun, run_id)
-            run.finished_at = datetime.now(UTC)
-            run.ok = not errors
-            run.results = json.dumps(results, default=str)
-            run.error = " | ".join(errors)[:1000] or None
-            session.add(run)
-            session.commit()
-        log.info("=== Cycle %s finished ok=%s", run_id, not errors)
+        results = {name: _run_step(run_id, name, step, deps) for name, step in STEPS}
+        errors = [f"{name}: {result['error']}" for name, result in results.items() if "error" in result]
+        _finish_run(run_id, results, errors)
+        log.info("Cycle %s finished ok=%s", run_id, not errors)
         return run_id
     finally:
         _cycle_lock.release()
 
 
+def _run_step(run_id: int, name: str, step: Callable[[Deps], StepResult], deps: Deps) -> StepResult:
+    """Run one step and time it; an exception becomes {"error": ...} so later steps still run."""
+    started = time.monotonic()
+    try:
+        result = step(deps)
+    except Exception as exc:  # one broken step must not stop the others
+        log.exception("Cycle %s: step %s failed", run_id, name)
+        result = {"error": f"{type(exc).__name__}: {exc}"[:MAX_STEP_ERROR_CHARS]}
+    result["seconds"] = round(time.monotonic() - started, 1)
+    log.info("Cycle %s: step %-7s %s", run_id, name, result)
+    return result
+
+
+def _finish_run(run_id: int, results: dict[str, StepResult], errors: list[str]) -> None:
+    """Save the step results on the AutomationRun row."""
+    with db.new_session() as session:
+        run = session.get(AutomationRun, run_id)
+        run.finished_at = datetime.now(UTC)
+        run.ok = not errors
+        run.results = json.dumps(results, default=str)
+        run.error = " | ".join(errors)[:MAX_RUN_ERROR_CHARS] or None
+        session.add(run)
+        session.commit()
+
+
 # ---------- daily summary ----------
 
 
-def daily_summary() -> dict:
+def daily_summary() -> dict[str, int]:
+    """Count today's posts, emails, replies and interviews, and send them as one notification."""
     start = mailer.start_of_today()
     with db.new_session() as session:
+        # Both reply numbers in one pass over today's replies (COUNT ... FILTER).
+        replies, interviews = session.exec(
+            select(
+                func.count().filter(Reply.label.not_in(NOT_A_RECRUITER_ANSWER)),
+                func.count().filter(Reply.label == "interview"),
+            ).where(Reply.received_at >= start)
+        ).one()
         summary = {
             "posts_found": session.exec(
                 select(func.count()).select_from(RawPost).where(RawPost.scraped_at >= start)
             ).one(),
             "emails_sent": mailer.sent_today(session),
-            "replies": session.exec(
-                select(func.count())
-                .select_from(Reply)
-                .where(Reply.received_at >= start, Reply.label.not_in(["auto_reply", "bounce"]))
-            ).one(),
-            "interviews": session.exec(
-                select(func.count())
-                .select_from(Reply)
-                .where(Reply.received_at >= start, Reply.label == "interview")
-            ).one(),
+            "replies": replies,
+            "interviews": interviews,
         }
     dry = " (dry run)" if settings.DRY_RUN else ""
     notify.notify(
@@ -334,7 +374,7 @@ def daily_summary() -> dict:
 def _scheduled_cycle() -> None:
     try:
         run_cycle("schedule")
-    except Exception:  # logged; the next run tries again
+    except Exception:  # the scheduler thread must survive: logged, and the next run tries again
         log.exception("Scheduled cycle crashed")
 
 
@@ -342,7 +382,7 @@ def start_scheduler() -> None:
     """Called once when the backend starts. Jobs start paused if the switch is off."""
     global scheduler
     scheduler = BackgroundScheduler(
-        job_defaults={"coalesce": True, "max_instances": 1, "misfire_grace_time": 600}
+        job_defaults={"coalesce": True, "max_instances": 1, "misfire_grace_time": MISFIRE_GRACE_SECONDS}
     )
     scheduler.add_job(_scheduled_cycle, IntervalTrigger(hours=settings.SCHEDULE_HOURS), id=CYCLE_JOB)
     scheduler.add_job(daily_summary, CronTrigger(hour=settings.DAILY_SUMMARY_HOUR, minute=0), id=SUMMARY_JOB)
@@ -352,11 +392,13 @@ def start_scheduler() -> None:
 
 
 def stop_scheduler() -> None:
+    """Called when the backend stops."""
     if scheduler and scheduler.running:
         scheduler.shutdown(wait=False)
 
 
 def _apply_switch(on: bool) -> None:
+    """Pause or resume both scheduled jobs."""
     if scheduler is None:
         return
     for job_id in (CYCLE_JOB, SUMMARY_JOB):
@@ -364,6 +406,7 @@ def _apply_switch(on: bool) -> None:
 
 
 def set_enabled(on: bool) -> None:
+    """Turn the scheduler on or off (saved, so it survives a restart)."""
     with db.new_session() as session:
         set_state(session, ENABLED, "true" if on else "false")
     _apply_switch(on)
@@ -389,10 +432,14 @@ def _next_run(job_id: str) -> datetime | None:
     return job.next_run_time if job else None
 
 
-def get_status(session: Session) -> dict:
-    runs = session.exec(select(AutomationRun).order_by(AutomationRun.id.desc()).limit(5)).all()
+def get_status(session: Session) -> dict[str, Any]:
+    """Everything the Dashboard's Automation card shows."""
+    runs = session.exec(
+        select(AutomationRun).order_by(AutomationRun.id.desc()).limit(RECENT_RUNS_SHOWN)
+    ).all()
+    states = get_states(session, [ENABLED, SCRAPE_PAUSED, SEND_PAUSED])
     return {
-        "enabled": get_state(session, ENABLED) == "true",
+        "enabled": states[ENABLED] == "true",
         "running": _cycle_lock.locked(),
         "scheduler_started": bool(scheduler and scheduler.running),
         "next_run_at": _next_run(CYCLE_JOB),
@@ -400,8 +447,8 @@ def get_status(session: Session) -> dict:
         "interval_hours": settings.SCHEDULE_HOURS,
         "auto_send": settings.AUTO_SEND,
         "dry_run": settings.DRY_RUN,
-        "scrape_paused": get_state(session, SCRAPE_PAUSED),
-        "send_paused": get_state(session, SEND_PAUSED),
+        "scrape_paused": states[SCRAPE_PAUSED],
+        "send_paused": states[SEND_PAUSED],
         "runs": [
             {
                 "id": r.id,
@@ -418,10 +465,8 @@ def get_status(session: Session) -> dict:
     }
 
 
-if __name__ == "__main__":
-    # One cycle in the terminal, with the log on screen:  python -m app.automation --run-once
-    import argparse
-
+def main() -> None:
+    """One cycle in the terminal, with the log on screen:  python -m app.automation --run-once"""
     parser = argparse.ArgumentParser(description="Job Agent automation")
     parser.add_argument("--run-once", action="store_true", help="run one full cycle now")
     parser.add_argument("--summary", action="store_true", help="send today's summary now")
@@ -431,6 +476,10 @@ if __name__ == "__main__":
     if args.run_once:
         run_cycle("manual")
     elif args.summary:
-        print(daily_summary())
+        log.info("Summary: %s", daily_summary())
     else:
         parser.print_help()
+
+
+if __name__ == "__main__":
+    main()
