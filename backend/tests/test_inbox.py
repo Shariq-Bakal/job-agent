@@ -336,6 +336,28 @@ def test_replies_list_edit_and_dry_run_send(setup, client, session, caplog):
     assert "[DRY RUN] would send ANSWER to hr@acme.com" in caplog.text
 
 
+def test_replies_list_query_count_does_not_grow_with_the_page(setup, client, session):
+    _, sent, _, _ = setup
+    make_reply(session, sent)
+    one = int(client.get("/replies").headers["X-DB-Queries"])
+    for i in range(2, 6):
+        app = sent(f"hr@co{i}.com", f"<orig-{i}@gmail.com>")
+        session.add(
+            Reply(
+                application_id=app.id,
+                message_id=f"<r{i}@co{i}.com>",
+                from_email=f"hr@co{i}.com",
+                subject="Re: Application",
+                body="Thanks",
+                label="rejected",
+            )
+        )
+    session.commit()
+    r = client.get("/replies")
+    assert r.json()["total"] == 5 and all(item["role"] == "React Developer" for item in r.json()["items"])
+    assert int(r.headers["X-DB-Queries"]) == one  # no query per reply (was 2N+2)
+
+
 def test_real_send_answer_is_threaded(setup, client, session, monkeypatch):
     _, sent, _, _ = setup
     reply = make_reply(session, sent)

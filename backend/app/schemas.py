@@ -3,11 +3,12 @@
 Think of them as the "contract" of the API: what the frontend may send
 and what it gets back."""
 
-from typing import Literal
+from datetime import datetime
+from typing import Any, Literal
 
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
-from app.models import Application, EmailDraft, Job, RawPost, Reply
+from app.models import Application, EmailDraft, Job, JobStatus, RawPost, Reply
 
 # ---------- jobs ----------
 
@@ -78,6 +79,133 @@ class BatchRequest(BaseModel):
     limit: int = Field(default=10, ge=1, le=50)
 
 
+class BatchStarted(BaseModel):
+    started: bool
+    job_ids: list[int]
+
+
+class BatchStatusOut(BaseModel):
+    running: bool
+    total: int
+    done: int
+    drafted: int
+    rejected: int
+    failed: int
+    current_job_id: int | None
+    error: str | None
+    started_at: datetime | None
+    finished_at: datetime | None
+
+
+class RecentDraft(BaseModel):
+    job_id: int
+    role: str | None
+    company: str | None
+    status: JobStatus | None
+    written_by: str | None
+    reviewed_by: str | None
+    score: float | None
+    tokens: int | None
+    created_at: datetime
+
+
+# ---------- scraping ----------
+
+
+class ScrapeStarted(BaseModel):
+    started: bool
+    searches: list[str]
+
+
+class ScrapeStatusOut(BaseModel):
+    running: bool
+    current_search: str | None
+    searches_done: int
+    searches_total: int
+    posts_found: int
+    jobs_created: int
+    rejected: int
+    duplicates: int
+    error: str | None
+    blocked: bool
+    started_at: datetime | None
+    finished_at: datetime | None
+
+
+# ---------- sending ----------
+
+
+class SendStarted(BaseModel):
+    started: bool
+    dry_run: bool
+
+
+class SendStopped(BaseModel):
+    stopping: bool
+
+
+class SendStatusOut(BaseModel):
+    running: bool
+    dry_run: bool
+    sent: int
+    followups_sent: int
+    bounced: int
+    skipped: list[dict[str, Any]]
+    errors: list[str]
+    stopped_reason: str | None
+    auth_failed: bool
+    current_email: str | None
+    started_at: datetime | None
+    finished_at: datetime | None
+    sent_today: int
+    daily_limit: int
+    remaining_today: int
+
+
+# ---------- dashboard numbers ----------
+
+
+class StatsOut(BaseModel):
+    jobs_by_status: dict[str, int]
+    total_jobs: int
+    sent_today: int
+    daily_limit: int
+    remaining_today: int
+    followups_due: int
+    dry_run: bool
+
+
+class TokenRow(BaseModel):
+    model: str
+    requests: int
+    prompt_tokens: int
+    completion_tokens: int
+    total_tokens: int
+
+
+class TokenDay(BaseModel):
+    day: str
+    total_tokens: int
+    requests: int
+
+
+class ModelStatus(BaseModel):
+    spec: str
+    roles: list[str]
+    state: Literal["ok", "exhausted", "gone", "no key"]
+    until: datetime | None
+    reason: str | None
+
+
+class UsageOut(BaseModel):
+    today: list[TokenRow]
+    today_total: int
+    days: list[TokenDay]
+    writer_model: str
+    reviewer_model: str
+    models: list[ModelStatus]
+
+
 # ---------- applications ----------
 
 
@@ -109,6 +237,42 @@ class EnableRequest(BaseModel):
 
 class ResumeRequest(BaseModel):
     what: Literal["scrape", "send"]
+
+
+class RunStarted(BaseModel):
+    started: bool
+
+
+class AutomationRunOut(BaseModel):
+    id: int
+    trigger: str
+    started_at: datetime
+    finished_at: datetime | None
+    ok: bool | None
+    error: str | None
+    results: dict[str, Any]
+
+
+class Notification(BaseModel):
+    at: str
+    title: str
+    text: str
+    channel: str
+
+
+class AutomationOut(BaseModel):
+    enabled: bool
+    running: bool
+    scheduler_started: bool
+    next_run_at: datetime | None
+    next_summary_at: datetime | None
+    interval_hours: float
+    auto_send: bool
+    dry_run: bool
+    scrape_paused: str | None
+    send_paused: str | None
+    runs: list[AutomationRunOut]
+    notifications: list[Notification]
 
 
 class ReplyEdit(BaseModel):

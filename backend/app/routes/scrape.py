@@ -1,25 +1,30 @@
+"""Scraping routes: start a LinkedIn scrape in the background, see its progress."""
+
 from fastapi import APIRouter, BackgroundTasks, HTTPException, status
 
 from app import scraper
 from app.config import settings
-from app.schemas import ScrapeRequest
+from app.schemas import ScrapeRequest, ScrapeStarted, ScrapeStatusOut
+
+MAX_SEARCH_CHARS = 100
 
 router = APIRouter(prefix="/scrape", tags=["scrape"])
 
 
-@router.post("")
-def start_scrape(background: BackgroundTasks, body: ScrapeRequest | None = None):
+@router.post("", response_model=ScrapeStarted, status_code=status.HTTP_202_ACCEPTED)
+def start_scrape(background: BackgroundTasks, body: ScrapeRequest | None = None) -> ScrapeStarted:
     """Start scraping in the background. 409 if a run is already going."""
     body = body or ScrapeRequest()
-    searches = [s.strip()[:100] for s in (body.searches or settings.searches) if s.strip()]
+    searches = [s.strip()[:MAX_SEARCH_CHARS] for s in (body.searches or settings.searches) if s.strip()]
     if not searches:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="No searches configured")
     if not scraper.try_start(len(searches)):
         raise HTTPException(status.HTTP_409_CONFLICT, detail="A scrape is already running")
     background.add_task(scraper.run_scrape, searches, body.max_minutes_per_search)
-    return {"started": True, "searches": searches}
+    return ScrapeStarted(started=True, searches=searches)
 
 
-@router.get("/status")
-def scrape_status():
+@router.get("/status", response_model=ScrapeStatusOut)
+def scrape_status() -> dict:
+    """Progress of the current (or last) scrape."""
     return scraper.get_status()

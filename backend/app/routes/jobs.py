@@ -1,3 +1,5 @@
+"""Job routes: list, read, add by hand, update."""
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, func, select
@@ -15,6 +17,7 @@ router = APIRouter(prefix="/jobs", tags=["jobs"])
 
 
 def get_job_or_404(session: Session, job_id: int) -> Job:
+    """The job, or a 404 error."""
     job = session.get(Job, job_id)
     if job is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"Job {job_id} not found")
@@ -22,6 +25,7 @@ def get_job_or_404(session: Session, job_id: int) -> Job:
 
 
 def email_conflict(email: str) -> HTTPException:
+    """409: one job per email address."""
     return HTTPException(status.HTTP_409_CONFLICT, detail=f"A job with email {email} already exists")
 
 
@@ -34,7 +38,8 @@ def list_jobs(
     page: int = Query(default=1, ge=1),
     limit: int = Query(default=20, ge=1, le=100),
     session: Session = Depends(get_session),
-):
+) -> JobList:
+    """One page of jobs, newest first, optionally of one status."""
     query = select(Job)
     count_query = select(func.count()).select_from(Job)
     if status_ is not None:
@@ -49,7 +54,8 @@ def list_jobs(
 
 
 @router.get("/{job_id}", response_model=JobDetail)
-def get_job(job_id: int, session: Session = Depends(get_session)):
+def get_job(job_id: int, session: Session = Depends(get_session)) -> JobDetail:
+    """A job with its LinkedIn post and drafts."""
     job = get_job_or_404(session, job_id)
     raw_post = session.get(RawPost, job.raw_post_id) if job.raw_post_id else None
     drafts = session.exec(
@@ -61,7 +67,8 @@ def get_job(job_id: int, session: Session = Depends(get_session)):
 
 
 @router.post("", response_model=Job, status_code=status.HTTP_201_CREATED)
-def create_job(data: JobCreate, session: Session = Depends(get_session)):
+def create_job(data: JobCreate, session: Session = Depends(get_session)) -> Job:
+    """Add a job by hand (rejected straight away if the old scripts emailed this address)."""
     email = normalize_email(data.email)
     if session.exec(select(Job).where(Job.email == email)).first():
         raise email_conflict(email)
@@ -88,16 +95,17 @@ def create_job(data: JobCreate, session: Session = Depends(get_session)):
     session.add(job)
     try:
         session.commit()
-    except IntegrityError:
+    except IntegrityError as exc:
         # Another request inserted the same email between our check and commit.
         session.rollback()
-        raise email_conflict(email)
+        raise email_conflict(email) from exc
     session.refresh(job)
     return job
 
 
 @router.patch("/{job_id}", response_model=Job)
-def update_job(job_id: int, data: JobUpdate, session: Session = Depends(get_session)):
+def update_job(job_id: int, data: JobUpdate, session: Session = Depends(get_session)) -> Job:
+    """Change a job's status, notes or reject reason by hand."""
     job = get_job_or_404(session, job_id)
     changes = data.model_dump(exclude_unset=True)
     if not changes:

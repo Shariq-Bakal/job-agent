@@ -189,7 +189,7 @@ def test_scrape_route_starts_and_409_when_running(client, monkeypatch):
     calls = []
     monkeypatch.setattr(scraper, "run_scrape", lambda *a: calls.append(a))
     r = client.post("/scrape", json={"searches": ["react hiring"]})
-    assert r.status_code == 200 and r.json()["started"] is True
+    assert r.status_code == 202 and r.json()["started"] is True
     assert calls == [(["react hiring"], None)]
     # The fake run_scrape never finished, so status.running is still True:
     assert client.post("/scrape").status_code == 409

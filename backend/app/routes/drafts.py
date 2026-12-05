@@ -11,7 +11,15 @@ from sqlmodel import Session, select
 from app import agent, db, llm
 from app.models import EmailDraft, Job, JobStatus, RawPost
 from app.routes.jobs import get_job_or_404
-from app.schemas import BatchRequest, DraftEdit, DraftEditResult, PipelineOut
+from app.schemas import (
+    BatchRequest,
+    BatchStarted,
+    BatchStatusOut,
+    DraftEdit,
+    DraftEditResult,
+    PipelineOut,
+    RecentDraft,
+)
 
 log = logging.getLogger(__name__)
 router = APIRouter(tags=["drafts"])
@@ -32,20 +40,22 @@ PIPELINE_ERRORS = (llm.LLMError, agent.ProfileError, agent.PipelineError)
 
 
 @router.post("/jobs/{job_id}/draft", response_model=PipelineOut)
-def draft_job(job_id: int, session: Session = Depends(db.get_session)):
+def draft_job(job_id: int, session: Session = Depends(db.get_session)) -> PipelineOut:
+    """Run the AI pipeline for one job now (classify, write V1, review into V2)."""
     get_job_or_404(session, job_id)
     try:
         result = agent.run_pipeline(session, job_id)
     except PIPELINE_ERRORS as exc:
         session.rollback()
-        raise _http_error(exc)
+        raise _http_error(exc) from exc
     return PipelineOut(
         job=result.job, rejected=result.rejected, v1=result.v1, v2=result.v2, feedback=result.feedback
     )
 
 
 @router.put("/drafts/{draft_id}", response_model=DraftEditResult)
-def edit_draft(draft_id: int, data: DraftEdit, session: Session = Depends(db.get_session)):
+def edit_draft(draft_id: int, data: DraftEdit, session: Session = Depends(db.get_session)) -> DraftEditResult:
+    """Save your edit of a draft and re-run the code checks on it."""
     draft = session.get(EmailDraft, draft_id)
     if draft is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"Draft {draft_id} not found")
@@ -60,6 +70,7 @@ def edit_draft(draft_id: int, data: DraftEdit, session: Session = Depends(db.get
 
 
 def _problems_for(session: Session, draft: EmailDraft, job: Job | None) -> list[str]:
+    """code_checks for an edited draft (numbers from the post are allowed)."""
     try:
         profile = agent.load_profile()
     except agent.ProfileError as exc:
@@ -69,7 +80,7 @@ def _problems_for(session: Session, draft: EmailDraft, job: Job | None) -> list[
 
 
 @router.post("/jobs/{job_id}/approve", response_model=Job)
-def approve_job(job_id: int, session: Session = Depends(db.get_session)):
+def approve_job(job_id: int, session: Session = Depends(db.get_session)) -> Job:
     """Human in the loop: only approved jobs are ever sent."""
     job = get_job_or_404(session, job_id)
     if job.status not in (JobStatus.drafted, JobStatus.needs_review, JobStatus.approved):
@@ -109,6 +120,7 @@ _lock = threading.Lock()
 
 
 def run_batch(job_ids: list[int]) -> None:
+    """Background task: draft each job in turn; stop early if every job would fail the same way."""
     try:
         for job_id in job_ids:
             batch_status.current_job_id = job_id
@@ -135,8 +147,10 @@ def run_batch(job_ids: list[int]) -> None:
         batch_status.finished_at = datetime.now(UTC)
 
 
-@router.post("/drafts/batch")
-def draft_batch(body: BatchRequest, background: BackgroundTasks, session: Session = Depends(db.get_session)):
+@router.post("/drafts/batch", response_model=BatchStarted, status_code=status.HTTP_202_ACCEPTED)
+def draft_batch(
+    body: BatchRequest, background: BackgroundTasks, session: Session = Depends(db.get_session)
+) -> BatchStarted:
     """Draft the newest N "new" jobs in the background."""
     global batch_status
     job_ids = session.exec(
@@ -148,22 +162,23 @@ def draft_batch(body: BatchRequest, background: BackgroundTasks, session: Sessio
     with _lock:
         if batch_status.running:
             raise HTTPException(status.HTTP_409_CONFLICT, detail="A batch is already running")
-        batch_status = BatchStatus(
-            running=bool(job_ids), total=len(job_ids), started_at=datetime.now(UTC)
-        )
+        batch_status = BatchStatus(running=bool(job_ids), total=len(job_ids), started_at=datetime.now(UTC))
     if job_ids:
         background.add_task(run_batch, list(job_ids))
-    return {"started": bool(job_ids), "job_ids": job_ids}
+    return BatchStarted(started=bool(job_ids), job_ids=list(job_ids))
 
 
-@router.get("/drafts/batch/status")
-def draft_batch_status():
+@router.get("/drafts/batch/status", response_model=BatchStatusOut)
+def draft_batch_status() -> dict:
+    """Progress of the background batch."""
     return asdict(batch_status)
 
 
-@router.get("/drafts/recent")
-def recent_drafts(limit: int = Query(default=10, ge=1, le=50), session: Session = Depends(db.get_session)):
-    """The latest drafts: who wrote them, who reviewed them, score and tokens (Dashboard)."""
+@router.get("/drafts/recent", response_model=list[RecentDraft])
+def recent_drafts(
+    limit: int = Query(default=10, ge=1, le=50), session: Session = Depends(db.get_session)
+) -> list[dict]:
+    """The latest drafts: who wrote them, who reviewed them, score and tokens (3 queries, not 2N+1)."""
     v2s = session.exec(
         select(EmailDraft).where(EmailDraft.version == 2).order_by(EmailDraft.id.desc()).limit(limit)
     ).all()

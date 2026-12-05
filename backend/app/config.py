@@ -120,7 +120,7 @@ class Settings(BaseSettings):
     DESKTOP_NOTIFICATIONS: bool = True
 
     @model_validator(mode="after")
-    def _check_delays(self):
+    def _check_delays(self) -> "Settings":
         if self.MIN_DELAY_SECONDS > self.MAX_DELAY_SECONDS:
             raise ValueError("MIN_DELAY_SECONDS must be <= MAX_DELAY_SECONDS in .env")
         return self

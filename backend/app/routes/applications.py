@@ -3,6 +3,7 @@
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import ColumnElement
 from sqlmodel import Session, func, select
 
 from app import db, mailer
@@ -19,7 +20,7 @@ JOB_STATUS_FOR = {
 }
 
 
-def follow_up_filter():
+def follow_up_filter() -> tuple[ColumnElement[bool], ColumnElement[bool]]:
     """Waiting for a reply (sent, or dry_run while DRY_RUN is on) and follow_up_on has passed."""
     waiting = [ApplicationStatus.sent]
     if mailer.settings.DRY_RUN:
@@ -35,7 +36,8 @@ def list_applications(
     page: int = Query(default=1, ge=1),
     limit: int = Query(default=20, ge=1, le=100),
     session: Session = Depends(db.get_session),
-):
+) -> ApplicationList:
+    """One page of applications, newest first (optionally only follow-ups due)."""
     filters = []
     if due_followup:
         filters.extend(follow_up_filter())
@@ -57,7 +59,10 @@ def list_applications(
 
 
 @router.patch("/{app_id}", response_model=Application)
-def update_application(app_id: int, data: ApplicationUpdate, session: Session = Depends(db.get_session)):
+def update_application(
+    app_id: int, data: ApplicationUpdate, session: Session = Depends(db.get_session)
+) -> Application:
+    """Mark an application (replied, interview, ...); the job's status follows."""
     app = session.get(Application, app_id)
     if app is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"Application {app_id} not found")
