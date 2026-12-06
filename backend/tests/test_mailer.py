@@ -388,3 +388,37 @@ def test_email_naming_a_tech_not_in_the_profile_is_never_sent(session, cfg, engi
             "reason": "mentions technologies not in your profile: Power BI",
         }
     ]
+
+
+def test_the_sent_mime_message_has_the_whole_footer_and_the_resume(session, cfg, engine, monkeypatch):
+    """The real send path (queue -> build_message -> SMTP): the message Gmail gets must end with the
+    name, phone and LinkedIn lines, and carry the resume as a PDF attachment."""
+    from email import message_from_bytes, policy
+
+    from app import agent
+
+    profile = {
+        "name": "Shariq Firdous",
+        "phone": "+91 7006883349",
+        "linkedin": "linkedin.com/in/shariq-bakal",
+        "github": "github.com/Shariq-Bakal",
+    }
+    monkeypatch.setattr(mailer.agent, "load_profile", lambda: profile)
+    footer = agent.email_footer(profile, ["Hyderabad"])
+    body = "Hi Hiring Team,\nI am applying for the Frontend Developer role.\n- Built BlogCraft\n\n" + footer
+    job = approved_job(session, "career@orange.com", with_draft=False)
+    session.add(EmailDraft(job_id=job.id, version=2, subject="Application for Frontend Developer", body=body))
+    session.commit()
+
+    assert run().sent == 1
+    [sent] = FakeSMTP.instances[0].sent
+    msg = message_from_bytes(sent.as_bytes(), policy=policy.default)  # exactly the bytes on the wire
+    text = msg.get_body(("plain",)).get_content()
+    assert text.rstrip("\n") == body
+    assert text.rstrip("\n").endswith(
+        "Available to join immediately.\nResume attached.\n\n"
+        "Shariq Firdous\n+91 7006883349\nlinkedin.com/in/shariq-bakal"
+    )
+    [pdf] = [p for p in msg.iter_attachments()]
+    assert pdf.get_content_type() == "application/pdf" and pdf.get_filename() == "resume.pdf"
+    assert pdf.get_content() == b"%PDF-1.4 fake"
