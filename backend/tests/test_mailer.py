@@ -370,3 +370,21 @@ def test_delay_also_after_a_bounce(session, cfg, engine):
     waits = []
     run(factory(fail={"gone@acme.com": refused}), waits=waits)
     assert len(waits) == 1
+
+
+def test_email_naming_a_tech_not_in_the_profile_is_never_sent(session, cfg, engine, monkeypatch):
+    """The last safety net, also for emails I approved or edited by hand."""
+    monkeypatch.setattr(mailer.agent, "load_profile", lambda: {"skills": ["React", "Django"]})
+    bad = approved_job(session, "a@acme.com")
+    session.add(EmailDraft(job_id=bad.id, version=2, subject="React Dev", body="I built it with Power BI."))
+    session.commit()
+    approved_job(session, "b@other.com")  # plain body: sent
+    status = run()
+    assert status.sent == 1 and len(FakeSMTP.instances[0].sent) == 1
+    assert status.skipped == [
+        {
+            "job_id": bad.id,
+            "email": "a@acme.com",
+            "reason": "mentions technologies not in your profile: Power BI",
+        }
+    ]

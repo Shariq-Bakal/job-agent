@@ -435,7 +435,7 @@ def test_facts_come_from_different_sources():
 
 def test_needles_understand_versions_and_generic_words():
     job = Job(email="a@b.co", email_domain="b.co", technology="Vue 3, REST APIs, Full Stack, HTML5")
-    needles = set().union(*map(agent._tech_needles, agent._post_techs(job, "")))
+    needles = set().union(*map(agent._tech_needles, agent.post_techs_of(job, "")))
     assert {"vue", "rest", "html"} <= needles and not needles & {"full", "stack", "apis"}
 
 
@@ -742,6 +742,115 @@ def test_no_matching_tech_means_no_link():
     assert "link" not in agent.profile_for(REAL_LIKE_PROFILE, job, "")
 
 
+# Job #262: the post lists "Power BI"; the Accurate Source fact says "powered by Django".
+POST_262 = """WE ARE HIRING - IT FRESHERS | ORANGE IT SOLUTIONS PVT. LTD.
+OPEN POSITIONS:
+1. Frontend Developer
+2. UI/UX Designer
+3. Backend Developer
+4. Software Tester
+5. Database Developer / Administrator - MS SQL
+6. Tableau Developer
+7. Power BI Developer
+8. Crystal Reports Developer
+9. Flutter Developer
+LOCATION: Meenakshi Techpark, Gachibowli, Hyderabad.
+Interested candidates can share their updated resumes at: career@orangeitsolutionshyd.com
+#ITJobs #FreshersHiring #FrontendDeveloper #PowerBI #FlutterDeveloper"""
+ACCURATE_SOURCE_FACT = (
+    "Built an order lookup web app used by the IT Head: enter one or many order numbers and see "
+    "full order details on one screen, powered by Django REST APIs, Django ORM and raw SQL on PostgreSQL."
+)
+
+
+def test_262_power_bi_is_never_linked_to_powered_by():
+    profile = dict(REAL_LIKE_PROFILE)
+    profile["experience"] = [
+        {"role": "Full Stack Web App Engineer", "company": "Accurate Source", "facts": [ACCURATE_SOURCE_FACT]}
+    ]
+    job = Job(
+        email="career@orangeitsolutionshyd.com",
+        email_domain="orangeitsolutionshyd.com",
+        role="Frontend Developer",
+        technology="Frontend, Backend, MS SQL, Tableau, Power BI, Flutter",  # what the AI found
+    )
+    out = agent.profile_for(profile, job, POST_262)
+    assert "Power BI" not in out.get("link", "")
+    assert agent._tech_needles("Power BI") == {"power bi"}  # never the bare word "power"
+    assert not agent._hits({"power bi"}, ACCURATE_SOURCE_FACT)
+
+
+@pytest.mark.parametrize(
+    ("tech", "text", "hit"),
+    [
+        ("Power BI", "powered by Django", False),
+        ("Java", "JavaScript (ES6+)", False),
+        ("React", "built with ReactJS", True),
+        ("REST APIs", "Django REST APIs", True),
+        ("Node.js", "Node.js and Express", True),
+        ("Vue 3", "Vue.js and Vuetify", True),
+        ("HTML", "HTML5 and CSS3", True),
+    ],
+)
+def test_tech_matches_whole_words_only(tech, text, hit):
+    assert bool(agent._hits(agent._tech_needles(tech), text)) is hit
+
+
+def test_link_sentence_uses_only_techs_written_in_the_post():
+    job = Job(email="a@b.co", email_domain="b.co", technology="Django, PostgreSQL")  # AI's guess
+    out = agent.profile_for(REAL_LIKE_PROFILE, job, "We need a Django developer.")
+    assert out["link"] == "Your post mentions Django, which is the work I did at Accurate Source."
+
+
+@pytest.mark.parametrize(
+    ("text", "unknown"),
+    [
+        ("Your post mentions Power BI, which is the work I did at Accurate Source.", ["Power BI"]),
+        ("- BlogCraft: React app tested with Jest", []),  # Jest is in the test profile
+        ("- BlogCraft: built with TypeScript and GraphQL", ["TypeScript", "GraphQL"]),
+        ("- BlogCraft: deployed with Docker on AWS", ["Docker", "AWS"]),
+        ("I know C# and .NET", ["C#", ".NET"]),
+        ("I write JavaScript", []),  # not "Java"
+        ("I am applying for the Power BI Developer role.", []),  # quoting the job title is fine
+    ],
+)
+def test_techs_not_in_profile(text, unknown):
+    assert agent.techs_not_in_profile(text, PROFILE, role="Power BI Developer") == unknown
+
+
+def test_code_checks_block_a_technology_that_is_not_in_the_profile():
+    body = GOOD_BODY.replace("I have 2+ years", "Your post mentions Power BI. I have 2+ years")
+    problems = agent.code_checks("s", body, PROFILE)
+    assert "Mentions technologies not in your profile: Power BI" in problems
+    # the post's own technologies are checked too, not only the known list
+    body = GOOD_BODY.replace("I have 2+ years", "I know Mulesoft. I have 2+ years")
+    assert "Mentions technologies not in your profile: Mulesoft" in agent.code_checks(
+        "s", body, PROFILE, post_techs=["Mulesoft"]
+    )
+
+
+def test_long_internship_email_is_written_once_more_with_short_bullets(setup, session):
+    long_body = AI_PART.replace("I have 2+", "word " * 70 + "I have 2+")
+    long_review = dict(REVIEW_OK, improved_body=long_body)
+    intern = dict(CLASSIFY_OK, role="React Developer Intern")
+    fake, job = setup(writer=[intern, WRITE_OK, WRITE_OK], reviewer=[long_review, long_review, REVIEW_OK])
+    result = agent.run_pipeline(session, job.id)
+    writer_systems = [system for role, system in fake.calls if role == "writer"]
+    assert agent.SHORT_BULLETS_HINT not in writer_systems[1]
+    assert agent.SHORT_BULLETS_HINT in writer_systems[2]  # the retry
+    reviewer_systems = [system for role, system in fake.calls if role == "reviewer"]
+    assert agent.SHORT_BULLETS_HINT in reviewer_systems[2]  # the reviewer keeps the rule
+    assert json.loads(result.v2.reviewer_feedback)["code_check_problems"] == []
+
+
+def test_long_job_email_is_not_written_again(setup, session):
+    long_review = dict(REVIEW_OK, improved_body=AI_PART.replace("I have 2+", "word " * 70 + "I have 2+"))
+    fake, job = setup(writer=[CLASSIFY_OK, WRITE_OK], reviewer=[long_review, long_review])
+    result = agent.run_pipeline(session, job.id)
+    assert sum(role == "writer" for role, _ in fake.calls) == 2  # classify + one write
+    assert "words before the footer" in json.loads(result.v2.reviewer_feedback)["code_check_problems"][0]
+
+
 def test_polish_adds_the_grow_line_for_internships_only():
     _, intern = agent.polish("s", GOOD_BODY, "Acme", FOOTER, internship=True)
     assert (
@@ -889,17 +998,19 @@ def test_plain_text_replaces_special_hyphens_quotes_and_spaces():
 @pytest.mark.parametrize(
     ("email", "author", "author_url", "name"),
     [
-        ("sathya@sathyatalentsolutions.in", None, None, "Sathya"),
-        ("varun.yadav@homeguruworld.com", None, None, "Varun"),
-        ("hr@acme.com", None, None, None),
-        ("careers@acme.com", None, None, None),
-        ("eesha7399@gmail.com", None, None, None),  # digits: not sure it is a name
-        ("acme@acme.com", None, None, None),  # the company's own name
+        # never guessed from the email address, even when it looks like a name
+        ("sathya@sathyatalentsolutions.in", None, None, "Hiring Team"),
+        ("varun.yadav@homeguruworld.com", None, None, "Hiring Team"),
+        ("bhagyashreec@quinnox.com", None, None, "Hiring Team"),  # job #36
+        ("hr@acme.com", None, None, "Hiring Team"),
         ("hr@acme.com", "Asha Rao", "https://www.linkedin.com/in/asha-rao/", "Asha"),
-        ("hr@acme.com", "Acme Corp", "https://www.linkedin.com/company/acme/", None),  # a company page
+        ("hr@acme.com", "Asha Rao", None, "Hiring Team"),  # no profile link: not sure
+        ("hr@acme.com", "Acme Corp", "https://www.linkedin.com/company/acme/", "Hiring Team"),
+        ("hr@acme.com", "HR Team", "https://www.linkedin.com/in/hr-team/", "Hiring Team"),
+        ("hr@acme.com", "Dr. Asha", "https://www.linkedin.com/in/asha/", "Hiring Team"),  # not a name
     ],
 )
-def test_greeting_name(email, author, author_url, name):
+def test_greeting_name_comes_only_from_the_authors_personal_profile(email, author, author_url, name):
     job = Job(email=email, email_domain=email.split("@")[1], author_name=author)
     assert agent.greeting_name(job, author_url) == name
 
@@ -907,8 +1018,10 @@ def test_greeting_name(email, author, author_url, name):
 def test_polish_greets_by_name_and_cleans_characters():
     body = "Dear Hiring Manager,\n\nI built a full‑stack app.\nResume attached."
     _, out = agent.polish("Application – Dev", body, "Acme", FOOTER, greet="Sathya")
-    assert out.startswith("Hi Sathya,\n\nI built a full-stack app.")
+    assert out.startswith("Hi Sathya,\nI built a full-stack app.")
     subject, no_name = agent.polish("Application – Dev", body, "Acme", FOOTER)
     assert subject == "Application - Dev" and no_name.startswith("Dear Hiring Manager,")
     _, added = agent.polish("s", "I am applying.\nResume attached.", "Acme", FOOTER, greet="Asha")
-    assert added.startswith("Hi Asha,\n\nI am applying.")
+    assert added.startswith("Hi Asha,\nI am applying.")
+    _, team = agent.polish("s", "Hello,\n\nI am applying.", "Acme", FOOTER, greet="Hiring Team")
+    assert team.startswith("Hi Hiring Team,\nI am applying.")

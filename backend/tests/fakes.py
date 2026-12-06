@@ -12,7 +12,13 @@ PROFILE = {
     "linkedin": "linkedin.com/in/test",
     "github": "github.com/test",
     "years_experience": "2+",
-    "projects": [{"name": "BlogCraft", "facts": ["8 CRUD endpoints", "~75% route coverage"]}],
+    "projects": [
+        {
+            "name": "BlogCraft",
+            "stack": "MERN Stack",
+            "facts": ["8 CRUD endpoints", "~75% route coverage with Jest"],
+        }
+    ],
 }
 
 

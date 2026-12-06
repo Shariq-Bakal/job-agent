@@ -233,7 +233,7 @@ MERN_RE = re.compile(r"\bmern\b", re.IGNORECASE)
 MIN_NEEDLE_CHARS = 3
 
 
-def _post_techs(job: Job, post_text: str) -> list[str]:
+def post_techs_of(job: Job, post_text: str) -> list[str]:
     """The post's technologies as written ("Vue 3", "REST APIs"), the AI's list first."""
     techs = [t.strip() for t in (job.technology or "").split(",")] + detect_technologies(post_text or "")
     first_spelling: dict[str, str] = {}  # dict keeps the order; one entry per lower-case name
@@ -243,7 +243,9 @@ def _post_techs(job: Job, post_text: str) -> list[str]:
 
 
 def _tech_needles(tech: str) -> set[str]:
-    """Lower-case words to look for: 'Node.js' -> {'node.js', 'node'}, 'Vue 3' -> {'vue 3', 'vue'}."""
+    """Lower-case words to look for: 'Node.js' -> {'node.js', 'node'}, 'Vue 3' -> {'vue 3', 'vue'}.
+    A multi-word name is never cut to its first word: 'Power BI' -> {'power bi'}, never 'power';
+    only general words go: 'REST APIs' -> {'rest apis', 'rest'}."""
     needles = set()
     t = tech.lower().strip()
     if t:
@@ -252,7 +254,10 @@ def _tech_needles(tech: str) -> set[str]:
             t,
             t.replace(".js", "").replace("js", ""),
             VERSION_SUFFIX_RE.sub("", t),
-            TRAILING_DIGITS_RE.sub("", words[0]) if words else "",
+            # "vue3" -> "vue", but only for a one-word name: "Power BI" is not "power"
+            TRAILING_DIGITS_RE.sub("", words[0]) if len(words) == 1 else "",
+            # "REST APIs" -> "rest": only the general words are dropped, never a real one
+            " ".join(w for w in words if w not in GENERIC_TECH_WORDS),
         ):
             cand = cand.strip()
             if len(cand) >= MIN_NEEDLE_CHARS and cand not in GENERIC_TECH_WORDS:
@@ -262,7 +267,9 @@ def _tech_needles(tech: str) -> set[str]:
 
 @lru_cache(maxsize=512)
 def _needle_re(needle: str) -> re.Pattern[str]:
-    return re.compile(rf"(?<!\w){re.escape(needle)}", re.IGNORECASE)
+    """Whole word: 'power bi' never matches 'powered by'. Only 'js', 's' or a version number
+    may follow (ReactJS, APIs, HTML5)."""
+    return re.compile(rf"(?<!\w){re.escape(needle)}(?:js|s|\d+)?(?!\w)", re.IGNORECASE)
 
 
 def _hits(needles: set[str], text: str) -> int:
@@ -391,10 +398,13 @@ def _and(items: list[str]) -> str:
     return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} and {items[-1]}"
 
 
-def link_sentence(facts: list[dict], post_techs: list[str]) -> str | None:
+def link_sentence(facts: list[dict], post_techs: list[str], post_text: str = "") -> str | None:
     """The sentence that connects their post to real work, built in CODE so it is always true:
     "Your post mentions Vue 3 and REST APIs, which is the work I did at LogicParadise."
-    Uses the first fact whose text (or project stack) contains a technology from the post."""
+    A technology is used only if it is written in the post itself (not just in the AI's list)
+    AND in the fact's own text (or, for a project, its listed stack)."""
+    if post_text:
+        post_techs = [t for t in post_techs if _hits(_tech_needles(t), post_text)]
     for fact in facts:
         text = f"{fact['fact']} {fact['stack']}"
         matched, used = [], set()
@@ -420,9 +430,9 @@ def profile_for(profile: dict, job: Job, post_text: str = "") -> dict:
     that best match the post (each tagged with its project or job), and a true "link" sentence.
     No loose skills list: bullets must come from real work, not "HTML5, CSS3 and Python"."""
     out = {k: profile[k] for k in CONTACT_KEYS if k in profile}
-    post_techs = _post_techs(job, post_text)
+    post_techs = post_techs_of(job, post_text)
     facts = ranked_facts(profile, [n for n in map(_tech_needles, post_techs) if n])
-    link = link_sentence(facts, post_techs)
+    link = link_sentence(facts, post_techs, post_text)
     out["facts"] = [{k: f[k] for k in ("n", "from", "fact")} for f in facts]
     if link:
         out["link"] = link
@@ -611,7 +621,7 @@ def plain_text(text: str) -> str:
 
 GREETING_LINE_RE = re.compile(r"^\s*(?:dear|hi|hello|hey|greetings)\b[^\n]*$", re.IGNORECASE)
 NAME_WORD_RE = re.compile(r"^[A-Za-z]{3,15}$")
-# Mailbox names that are a team or a role, not a person.
+# Words that are a team or a role, not a person's first name.
 NOT_A_NAME = frozenset(
     {
         "admin", "apply", "career", "careers", "contact", "cv", "dev", "hello", "help", "hiring",
@@ -622,21 +632,18 @@ NOT_A_NAME = frozenset(
 )  # fmt: skip
 
 
-def greeting_name(job: Job, author_url: str | None = None) -> str | None:
-    """The recruiter's first name, only when we are sure it is a person:
-    1. the post's author, if the author link is a personal profile (/in/, not /company/);
-    2. else the email address, if it is a first name: sathya@..., varun.yadav@... -> "Varun".
-    Never hr@, careers@, info@, a name with digits, or the company's own name (acme@acme.com)."""
+DEFAULT_GREETING = "Hiring Team"  # "Hi Hiring Team," when we are not sure of a name
+
+
+def greeting_name(job: Job, author_url: str | None = None) -> str:
+    """The recruiter's first name ONLY from the post author's personal profile (/in/, not
+    /company/). Never guessed from the email address (bhagyashreec@ is not a name we can trust).
+    Not sure -> "Hiring Team"."""
     if author_url and "/in/" in author_url and job.author_name:
         first = job.author_name.split()[0].strip(".,")
-        if NAME_WORD_RE.match(first):
+        if NAME_WORD_RE.match(first) and first.lower() not in NOT_A_NAME:
             return first.capitalize()
-    local, _, domain = (job.email or "").lower().partition("@")
-    first = re.split(r"[._-]", local)[0]
-    company_label = domain.split(".")[0]
-    if NAME_WORD_RE.match(first) and first not in NOT_A_NAME and first != company_label:
-        return first.capitalize()
-    return None
+    return DEFAULT_GREETING
 
 
 def set_greeting(body: str, name: str) -> str:
@@ -644,9 +651,9 @@ def set_greeting(body: str, name: str) -> str:
     lines = body.split("\n")
     first = next((i for i, line in enumerate(lines) if line.strip()), None)
     if first is not None and GREETING_LINE_RE.match(lines[first]):
-        lines[first] = f"Hi {name},"
-        return "\n".join(lines)
-    return f"Hi {name},\n\n{body.lstrip()}"
+        rest = "\n".join(lines[first + 1 :]).lstrip("\n")
+        return f"Hi {name},\n{rest}"
+    return f"Hi {name},\n{body.lstrip()}"
 
 
 def polish(
@@ -692,13 +699,15 @@ def _job_summary(job: Job) -> dict:
     return {k: v for k, v in data.items() if v}  # no "null"s to pay for
 
 
-def write_email(job: Job, profile: dict, post_text: str = "") -> tuple[Draft, str]:
-    """Write V1 and return (draft, the "provider:model" that wrote it)."""
+def write_email(job: Job, profile: dict, post_text: str = "", hint: str | None = None) -> tuple[Draft, str]:
+    """Write V1 and return (draft, the "provider:model" that wrote it).
+    hint: one extra rule for a retry ("Keep each bullet under 15 words.")."""
     user = (
         f"PROFILE:{_compact(profile)}\nJOB:{_compact(_job_summary(job))}\n"
         f"THEIR POST:{wrap_post(trim_post(post_text, WRITE_POST_CHARS))}"
     )
-    data, model = llm.chat_json_model("writer", WRITE_PROMPT, user, temperature=0.4)
+    system = WRITE_PROMPT + (f"\nIMPORTANT: {hint}" if hint else "")
+    data, model = llm.chat_json_model("writer", system, user, temperature=0.4)
     return _validate(Draft, data), model
 
 
@@ -739,6 +748,22 @@ SPAM_RE = re.compile(
     re.IGNORECASE,
 )
 MAX_WORDS = 80  # before the footer; the prompt asks for under 70
+TOO_LONG_PROBLEM = "Body has {words} words before the footer (max {max_words})"
+# Internship email still too long after review: the writer tries once more with this.
+SHORT_BULLETS_HINT = "Keep each bullet under 15 words."
+# Technologies an email must never claim unless my_profile.json has them (the post's own
+# technologies are checked too). Whole words, case ignored; short or everyday words
+# ("Go", "Swift", "Excel", "Spring") are left out on purpose.
+KNOWN_TECHS = (
+    "Angular", "AngularJS", "Svelte", "TypeScript", "Redux", "GraphQL", "jQuery", "Tailwind", "Sass",
+    "React Native", "Flutter", "Dart", "Kotlin", "Ionic", "Xamarin", "Java", "Spring Boot", "Golang",
+    "PHP", "Laravel", "Ruby on Rails", "Ruby", "C#", ".NET", "ASP.NET", "C++", "Scala", "Flask",
+    "Power BI", "Tableau", "Crystal Reports", "MS SQL", "SQL Server", "Oracle", "Redis",
+    "Elasticsearch", "Kafka", "Firebase", "Supabase", "DynamoDB", "Cassandra", "Snowflake",
+    "Hadoop", "Docker", "Kubernetes", "AWS", "Azure", "GCP", "Terraform", "Jenkins", "Ansible",
+    "Salesforce", "SAP", "commercetools", "Shopify", "WordPress", "Magento", "Figma", "Jest",
+    "Cypress", "TensorFlow", "PyTorch", "Pandas", "LangChain", "Unity",
+)  # fmt: skip
 FEEL_FREE_RE = re.compile(r"feel free", re.IGNORECASE)  # polite, not the spam word "free"
 BULLET_RE = re.compile(r"\s*[-•*]\s")
 BULLETS_NEEDED = 3
@@ -755,12 +780,16 @@ def code_checks(
     allowed_text: str = "",
     relocation: bool | None = None,
     footer: str | None = None,
+    role: str | None = None,
+    post_techs: list[str] | None = None,
 ) -> list[str]:
     """Return a list of problems (empty list = OK).
 
     allowed_text: their post. Numbers from it may be quoted ("your 1-3 years role").
     relocation: False = a remote / local job, so the email must not talk about relocating.
-    footer: the fixed footer (email_footer); the email must end with exactly it."""
+    footer: the fixed footer (email_footer); the email must end with exactly it.
+    role / post_techs: the job title (may be quoted even if it names a technology, like
+    "CommerceTools Developer") and the post's technologies, for the "not in your profile" check."""
     problems = []
     footer = footer or email_footer(profile)
     ai_part, has_footer = split_footer(body, footer)
@@ -770,7 +799,7 @@ def code_checks(
         )
     words = len(ai_part.split())
     if words > MAX_WORDS:
-        problems.append(f"Body has {words} words before the footer (max {MAX_WORDS})")
+        problems.append(TOO_LONG_PROBLEM.format(words=words, max_words=MAX_WORDS))
     full = f"{subject}\n{body}"
     if placeholder := PLACEHOLDER_RE.search(full):
         problems.append(f"Looks like a placeholder: {placeholder.group(0)!r}")
@@ -797,7 +826,34 @@ def code_checks(
         problems.append("Mentions relocation, but this job is remote or local: remove it")
     if level := FALSE_LEVEL_RE.search(full):
         problems.append(f"Wrong experience level (you have 2+ years): {level.group(0)!r}")
+    if unknown := techs_not_in_profile(f"{subject}\n{ai_part}", profile, role, post_techs):
+        problems.append(f"Mentions technologies not in your profile: {', '.join(unknown)}")
     return problems
+
+
+@lru_cache(maxsize=256)
+def _tech_word_re(tech: str) -> re.Pattern[str]:
+    """Whole word, case ignored, for names with symbols too: 'C#', '.NET', 'C++'."""
+    return re.compile(rf"(?<![\w.#+]){re.escape(tech)}(?![\w#+]|\.\w)", re.IGNORECASE)
+
+
+def techs_not_in_profile(
+    text: str, profile: dict, role: str | None = None, post_techs: list[str] | None = None
+) -> list[str]:
+    """Technologies the email text names that my_profile.json never mentions.
+    The job title is removed first: quoting "Power BI Developer role" is not a claim."""
+    if role:
+        text = re.sub(re.escape(role), " ", text, flags=re.IGNORECASE)
+    profile_text = json.dumps(profile, ensure_ascii=False)
+    found = []
+    for tech in KNOWN_TECHS:
+        if _tech_word_re(tech).search(text) and not _tech_word_re(tech).search(profile_text):
+            found.append(tech)
+    for tech in post_techs or []:
+        needles = _tech_needles(tech)
+        if needles and _hits(needles, text) and not _hits(needles, profile_text):
+            found.append(tech)
+    return list(dict.fromkeys(found))  # no repeats, first order kept
 
 
 # ---------- the whole pipeline ----------
@@ -854,16 +910,18 @@ def _run_pipeline(session: Session, job_id: int) -> PipelineResult:
                 return PipelineResult(job=job, rejected=True)
 
         profile = profile_for(full_profile, job, post_text)  # after classify: technologies known
+        greet = greeting_name(job, raw and raw.author_url)
         v1, writer = write_email(job, profile, post_text)
         review, model_used, problems = _review_with_reflection(
-            v1,
-            job,
-            profile,
-            full_profile,
-            post_text,
-            writer,
-            greet=greeting_name(job, raw and raw.author_url),
+            v1, job, profile, full_profile, post_text, writer, greet=greet
         )
+        if is_internship(job.role) and _too_long(problems):
+            # internship emails carry the extra "grow" line: one more try with short bullets
+            log.info("Job %s: internship email too long, writing again with short bullets", job.id)
+            v1, writer = write_email(job, profile, post_text, hint=SHORT_BULLETS_HINT)
+            review, model_used, problems = _review_with_reflection(
+                v1, job, profile, full_profile, post_text, writer, greet=greet, hint=SHORT_BULLETS_HINT
+            )
 
     feedback = {
         "issues": review.issues,
@@ -877,6 +935,11 @@ def _run_pipeline(session: Session, job_id: int) -> PipelineResult:
     )
 
 
+def _too_long(problems: list[str]) -> bool:
+    prefix = TOO_LONG_PROBLEM.split("{", 1)[0]
+    return any(p.startswith(prefix) for p in problems)
+
+
 def _review_with_reflection(
     v1: Draft,
     job: Job,
@@ -885,13 +948,16 @@ def _review_with_reflection(
     post_text: str,
     writer: str,
     greet: str | None = None,
+    hint: str | None = None,
 ) -> tuple[Review, str, list[str]]:
     """Review V1, polish, run code_checks; if they fail, review once more with the problems listed.
+    hint: a rule the reviewer must keep from the first round ("Keep each bullet under 15 words.").
 
     Returns (review, model used, problems still left).
     """
     relocate_to = relocation_cities(job, post_text)
     footer = email_footer(full_profile, relocate_to)
+    post_techs = post_techs_of(job, post_text)
 
     def review_and_check(problems: list[str] | None) -> tuple[Review, str, list[str]]:
         review, model_used = review_email(v1, job, profile, problems, writer=writer)
@@ -904,12 +970,15 @@ def _review_with_reflection(
             post_text,
             relocation=bool(relocate_to),
             footer=footer,
+            role=job.role,
+            post_techs=post_techs,
         )
         return review, model_used, left
 
-    review, model_used, problems = review_and_check(None)
+    extra = [hint] if hint else []
+    review, model_used, problems = review_and_check(extra or None)
     if problems:  # reflection, round 2: tell the reviewer exactly what is still wrong
-        review, model_used, problems = review_and_check(problems)
+        review, model_used, problems = review_and_check(problems + extra)
     return review, model_used, problems
 
 

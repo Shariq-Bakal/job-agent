@@ -25,7 +25,7 @@ from sqlmodel import Session, func, select
 
 from app import agent, db
 from app.config import settings
-from app.models import Application, ApplicationStatus, EmailDraft, Job, JobStatus
+from app.models import Application, ApplicationStatus, EmailDraft, Job, JobStatus, RawPost
 from app.old_sent import emailed_by_old_script
 
 log = logging.getLogger(__name__)
@@ -369,6 +369,8 @@ def _send_one(session: Session, job: Job, mailer: Mailer | None) -> str:
     if job.status != JobStatus.approved:
         reason = f"no longer approved (now {job.status.value})"
     draft = latest_v2(session, job.id)
+    if not reason and draft is not None:
+        reason = unknown_tech_reason(session, job, draft)
     if reason or draft is None:
         return _skip(job, reason or "no V2 draft")
 
@@ -399,6 +401,23 @@ def _send_one(session: Session, job: Job, mailer: Mailer | None) -> str:
         status.sent += 1
         log.info("Sent to %s", job.email)
     return result
+
+
+def unknown_tech_reason(session: Session, job: Job, draft: EmailDraft) -> str | None:
+    """Last safety net before sending, also for emails I approved or edited by hand:
+    never send an email that names a technology my_profile.json doesn't have."""
+    try:
+        profile = agent.load_profile()
+    except agent.ProfileError as exc:
+        return f"profile could not be read: {exc}"[:MAX_SKIP_REASON]
+    raw = session.get(RawPost, job.raw_post_id) if job.raw_post_id else None
+    post = raw.text if raw else ""
+    unknown = agent.techs_not_in_profile(
+        f"{draft.subject}\n{draft.body}", profile, job.role, agent.post_techs_of(job, post)
+    )
+    if unknown:
+        return f"mentions technologies not in your profile: {', '.join(unknown)}"[:MAX_SKIP_REASON]
+    return None
 
 
 def deliver(mailer: Mailer, msg: EmailMessage) -> str:
