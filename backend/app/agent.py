@@ -750,7 +750,10 @@ SPAM_RE = re.compile(
 MAX_WORDS = 80  # before the footer; the prompt asks for under 70
 TOO_LONG_PROBLEM = "Body has {words} words before the footer (max {max_words})"
 # Internship email still too long after review: the writer tries once more with this.
-SHORT_BULLETS_HINT = "Keep each bullet under 15 words."
+SHORT_BULLETS_HINT = (
+    "Keep each bullet under 15 words. Still keep the greeting and the opening line "
+    'with the role and "2+ years of experience".'
+)
 # Technologies an email must never claim unless my_profile.json has them (the post's own
 # technologies are checked too). Whole words, case ignored; short or everyday words
 # ("Go", "Swift", "Excel", "Spring") are left out on purpose.
