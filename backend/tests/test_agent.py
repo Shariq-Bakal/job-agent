@@ -1142,3 +1142,46 @@ def test_polish_greets_by_name_and_cleans_characters():
     assert added.startswith("Hi Asha,\nI am applying.")
     _, team = agent.polish("s", "Hello,\n\nI am applying.", "Acme", FOOTER, greet="Hiring Team")
     assert team.startswith("Hi Hiring Team,\nI am applying.")
+
+
+# ---------- location: the rules decide when the post names one of MY places ----------
+
+HYDERABAD_POST = (
+    "We are hiring a React Developer! Location: Hyderabad (onsite, Gachibowli office). "
+    "2+ years of experience. Send your CV to hr@acme.com"
+)
+
+
+def test_hyderabad_onsite_post_passes_even_if_the_ai_says_location_not_ok(setup, session, monkeypatch):
+    monkeypatch.setattr(agent.settings, "ALLOWED_LOCATIONS", "srinagar, remote, hyderabad, hyd, bangalore")
+    wrong = dict(CLASSIFY_OK, location="Hyderabad", location_ok=False, reason="Hyderabad onsite, not allowed")
+    fake, job = setup(writer=[wrong, WRITE_OK], reviewer=[REVIEW_OK], post=HYDERABAD_POST)
+    result = agent.run_pipeline(session, job.id)
+    assert not result.rejected and result.job.status == JobStatus.drafted
+    classify_calls = [system for role, system in fake.calls if role == "writer"][:-1]
+    assert len(classify_calls) == 1  # not even asked twice: the rules settled it
+
+
+def test_ai_still_decides_location_when_the_post_names_no_place(setup, session, monkeypatch):
+    monkeypatch.setattr(agent.settings, "ALLOWED_LOCATIONS", "srinagar, remote, hyderabad")
+    no_place = "We are hiring a React Developer, 2+ years. Send your CV to hr@acme.com"
+    wrong = dict(CLASSIFY_OK, location_ok=False, reason="Onsite in Lahore")
+    _, job = setup(writer=[wrong, wrong], post=no_place)
+    result = agent.run_pipeline(session, job.id)
+    assert result.rejected and result.job.reject_reason == "ai: location: Onsite in Lahore"
+
+
+@pytest.mark.parametrize(
+    ("text", "found"),
+    [
+        ("Onsite in Hyderabad", True),
+        ("Location: Bengaluru (hybrid)", True),
+        ("Fully remote role", True),
+        ("This is not remote. Onsite in Noida", False),
+        ("Onsite in Lahore", False),
+    ],
+)
+def test_allowed_place_found(text, found):
+    from app.filters import allowed_place_found
+
+    assert allowed_place_found(text, ["hyderabad", "bengaluru", "remote"]) is found

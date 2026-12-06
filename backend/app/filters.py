@@ -282,21 +282,27 @@ def _allowed_places_re(allowed: tuple[str, ...]) -> re.Pattern[str]:
     return _any_word_re(allowed)
 
 
+def allowed_place_found(text: str, allowed: list[str]) -> bool:
+    """True if the post names one of MY places ("hyderabad", "remote"...), not negated
+    ("not remote" doesn't count). Then the location is settled by the rules, not the AI."""
+    if not allowed:
+        return False
+    without_negations = NOT_REMOTE_RE.sub(" ", strip_emails_and_urls(text))
+    words = tuple(allowed)
+    return _mentions(words, without_negations.lower()) and bool(
+        _allowed_places_re(words).search(without_negations)
+    )
+
+
 def location_problem(text: str, allowed: list[str]) -> str | None:
     """None if the location is OK, else the reason.
 
     An allowed word (remote, srinagar...) makes it OK; another known place makes it onsite
     elsewhere; a post that doesn't say where is left to the AI check.
     """
-    if not allowed:
+    if not allowed or allowed_place_found(text, allowed):
         return None
     clean = strip_emails_and_urls(text)
-    without_negations = NOT_REMOTE_RE.sub(" ", clean)
-    allowed_words = tuple(allowed)
-    if _mentions(allowed_words, without_negations.lower()) and _allowed_places_re(allowed_words).search(
-        without_negations
-    ):
-        return None
     lowered = clean.lower()
     for place, pattern in OTHER_PLACE_PATTERNS:
         if place in lowered and pattern.search(clean):

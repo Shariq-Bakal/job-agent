@@ -22,7 +22,14 @@ from sqlmodel import Session, delete
 
 from app import llm
 from app.config import settings
-from app.filters import NOT_REMOTE_RE, detect_technologies, is_internship, non_developer_word, normalize_text
+from app.filters import (
+    NOT_REMOTE_RE,
+    allowed_place_found,
+    detect_technologies,
+    is_internship,
+    non_developer_word,
+    normalize_text,
+)
 from app.models import EmailDraft, Job, JobStatus, RawPost
 from app.old_sent import emailed_by_old_script
 
@@ -1082,8 +1089,10 @@ def _review_with_reflection(
     return review, model_used, problems
 
 
-def _apply_classification(job: Job, c: Classification) -> str | None:
-    """Copy the AI's fields onto the job. Returns a reject reason, or None."""
+def _apply_classification(job: Job, c: Classification, place_found: bool = False) -> str | None:
+    """Copy the AI's fields onto the job. Returns a reject reason, or None.
+    place_found: the rules found one of MY places (Hyderabad, remote...) in the post, so the
+    AI's location_ok is ignored; the AI decides the location only when no place was found."""
     if not c.is_real_job_post:
         return f"ai: {c.short_reason or 'not a real job post'}"[:MAX_REASON_CHARS]
     why = c.reason or c.short_reason
@@ -1091,7 +1100,7 @@ def _apply_classification(job: Job, c: Classification) -> str | None:
         return f"ai: not a software developer role: {why}"[:MAX_REASON_CHARS]
     if not c.matches_my_stack:
         return f"ai: not my stack: {why}"[:MAX_REASON_CHARS]
-    if not c.location_ok:
+    if not c.location_ok and not place_found:
         return f"ai: location: {why}"[:MAX_REASON_CHARS]
     if c.min_years is not None and c.min_years > settings.MAX_YEARS_EXPERIENCE:
         return f"ai: needs {c.min_years}+ years"
@@ -1133,9 +1142,10 @@ def classify_and_check(job: Job, post_text: str) -> str | None:
     A relevance "no" (role / stack / location) is asked a SECOND time and the job is only
     rejected if both answers say no: one bad sample from a small model must not throw away
     a good job (seen on a real post: is_software_dev_role=false, reason "aligns with the stack")."""
-    reason = _apply_classification(job, classify_post(post_text))
+    place_found = allowed_place_found(post_text, settings.allowed_locations)
+    reason = _apply_classification(job, classify_post(post_text), place_found)
     if reason and reason.startswith(RELEVANCE_REJECTS):
-        second = _apply_classification(job, classify_post(post_text))
+        second = _apply_classification(job, classify_post(post_text), place_found)
         if second is None:
             log.info("Job %s: first relevance check said %r, second said OK: keeping it", job.id, reason)
         reason = second
