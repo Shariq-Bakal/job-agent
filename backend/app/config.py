@@ -111,6 +111,10 @@ class Settings(BaseSettings):
     MAX_DRAFTS_PER_RUN: int = Field(default=20, ge=0, le=200)  # caps AI cost per run
     MIN_REVIEW_SCORE: int = Field(default=8, ge=1, le=10)  # reviewer score needed to auto-send
     MAX_BOUNCE_RATE: float = Field(default=0.05, ge=0, le=1)  # above this (24 h): stop sending
+    # The rate only means something with enough emails: below this many sent in 24 h,
+    # sending pauses after MAX_BOUNCES_FEW_SENT bounces instead (1 of 9 is not a pattern).
+    BOUNCE_RATE_MIN_SENT: int = Field(default=20, ge=1, le=1000)
+    MAX_BOUNCES_FEW_SENT: int = Field(default=3, ge=1, le=100)
     DAILY_SUMMARY_HOUR: int = Field(default=21, ge=0, le=23)  # 21 = 9 PM, your local time
 
     # Reply tracking (Gmail IMAP, same app password as sending)

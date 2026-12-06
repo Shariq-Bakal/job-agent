@@ -39,6 +39,7 @@ DRY_RUN_SENDER = "dry-run@localhost"  # From address when DRY_RUN has no Gmail a
 MAX_STATUS_TEXT = 300
 MAX_SKIP_REASON = 200
 BOUNCE_WINDOW = timedelta(hours=24)
+MX_LOOKUP_SECONDS = 10
 
 SmtpFactory = Callable[..., smtplib.SMTP]
 Wait = Callable[[float], object]
@@ -170,10 +171,12 @@ def sent_today(session: Session) -> int:
     return new_emails + follow_ups
 
 
-def bounce_rate(session: Session) -> tuple[float, int, int]:
-    """(rate, bounced, sent) for the last 24 hours. Bounces arrive by IMAP a bit later
-    (bounced_at) or straight away when Gmail refuses the address (status bounced)."""
-    since = datetime.now(UTC) - BOUNCE_WINDOW
+def bounce_rate(session: Session, since: datetime | None = None) -> tuple[float, int, int]:
+    """(rate, bounced, sent) for the last 24 hours (or since `since`, if that is later: the
+    moment I clicked Resume sending). Bounces arrive by IMAP a bit later (bounced_at) or
+    straight away when Gmail refuses the address (status bounced)."""
+    window_start = datetime.now(UTC) - BOUNCE_WINDOW
+    since = max(since, window_start) if since else window_start
     sent = session.exec(
         select(func.count())
         .select_from(Application)
@@ -209,6 +212,36 @@ def already_emailed(session: Session, email: str) -> bool:
         ).first()
         is not None
     )
+
+
+# ---------- does the domain take email at all? ----------
+
+NO_MX_REASON = "email domain has no MX records (cannot receive email)"
+_mx_cache: dict[str, bool] = {}  # domain -> has MX; only sure answers are kept
+
+
+class MXLookupError(Exception):
+    """DNS did not answer (timeout, no network): unknown, try again next run."""
+
+
+def has_mx(domain: str) -> bool:
+    """True if the domain has MX records. False for a domain that doesn't exist or has none.
+    Raises MXLookupError when DNS can't tell (the job then waits for the next run)."""
+    domain = domain.lower().strip(".")
+    if domain in _mx_cache:
+        return _mx_cache[domain]
+    import dns.exception
+    import dns.resolver
+
+    try:
+        answer = dns.resolver.resolve(domain, "MX", lifetime=MX_LOOKUP_SECONDS)
+        found = any(str(r.exchange).strip(".") for r in answer)  # "0 ." = "no mail here" (RFC 7505)
+    except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
+        found = False
+    except dns.exception.DNSException as exc:
+        raise MXLookupError(f"MX lookup for {domain} failed: {type(exc).__name__}") from exc
+    _mx_cache[domain] = found
+    return found
 
 
 def skip_reason(session: Session, job: Job) -> str | None:
@@ -373,6 +406,15 @@ def _send_one(session: Session, job: Job, mailer: Mailer | None) -> str:
         reason = unknown_tech_reason(session, job, draft)
     if reason or draft is None:
         return _skip(job, reason or "no V2 draft")
+    try:
+        if not has_mx(job.email_domain):
+            # undeliverable for good: reject it so it never comes back and never bounces
+            job.status, job.reject_reason = JobStatus.rejected, NO_MX_REASON
+            session.add(job)
+            session.commit()
+            return _skip(job, NO_MX_REASON)
+    except MXLookupError as exc:  # DNS trouble: not sure, the job stays approved
+        return _skip(job, str(exc)[:MAX_SKIP_REASON])
 
     status.current_email = job.email
     try:

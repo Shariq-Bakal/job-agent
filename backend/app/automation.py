@@ -38,6 +38,7 @@ log = logging.getLogger(__name__)
 
 CYCLE_JOB, SCRAPE_JOB, SUMMARY_JOB = "cycle", "scrape", "daily_summary"
 ENABLED, SCRAPE_PAUSED, SEND_PAUSED = "scheduler_enabled", "scrape_paused", "send_paused"
+SEND_RESUMED_AT = "send_resumed_at"  # bounces before I clicked Resume sending don't count again
 MISFIRE_GRACE_SECONDS = 600  # a cycle missed while the laptop slept still runs if <10 min late
 MAX_STEP_ERROR_CHARS = 300
 MAX_GATE_REASON_CHARS = 500
@@ -266,15 +267,36 @@ def step_send(deps: Deps) -> StepResult:
     }
 
 
+def bounce_pause_reason(rate: float, bounced: int, sent: int) -> str | None:
+    """Why sending should pause, or None.
+    - at least BOUNCE_RATE_MIN_SENT (20) sent in 24 h: the 5 % rule
+    - fewer sent: only after MAX_BOUNCES_FEW_SENT (3) bounces (1 of 9 is bad luck, not a pattern)"""
+    if sent >= settings.BOUNCE_RATE_MIN_SENT:
+        if bounced and rate > settings.MAX_BOUNCE_RATE:
+            return (
+                f"Bounce rate {rate:.0%} ({bounced} bounced of {sent} sent in 24 h, "
+                f"limit {settings.MAX_BOUNCE_RATE:.0%})"
+            )
+        return None
+    if bounced >= settings.MAX_BOUNCES_FEW_SENT:
+        return (
+            f"{bounced} bounces in 24 h ({sent} sent; under {settings.BOUNCE_RATE_MIN_SENT} sent "
+            f"the limit is {settings.MAX_BOUNCES_FEW_SENT} bounces)"
+        )
+    return None
+
+
 def check_bounce_rate(session: Session) -> bool:
-    """Pause sending if too many emails bounced in the last 24 h. True = paused now."""
-    rate, bounced, sent = mailer.bounce_rate(session)
-    if bounced and rate > settings.MAX_BOUNCE_RATE:
+    """Pause sending if too many emails bounced in the last 24 h (counted from the last
+    "Resume sending" click, if that is later). True = paused now."""
+    resumed = get_state(session, SEND_RESUMED_AT)
+    rate, bounced, sent = mailer.bounce_rate(session, datetime.fromisoformat(resumed) if resumed else None)
+    reason = bounce_pause_reason(rate, bounced, sent)
+    if reason:
         pause(
             session,
             SEND_PAUSED,
-            f"Bounce rate {rate:.0%} ({bounced} bounced of {sent} sent in 24 h, "
-            f"limit {settings.MAX_BOUNCE_RATE:.0%})",
+            reason,
             "Sending stopped",
             "Too many bad addresses hurt your Gmail reputation. "
             "Check the bounced jobs, then click Resume sending",
@@ -437,6 +459,8 @@ def resume(what: str) -> None:
     """Clear a safety pause: what = 'scrape' or 'send'."""
     with db.new_session() as session:
         set_state(session, SCRAPE_PAUSED if what == "scrape" else SEND_PAUSED, None)
+        if what == "send":  # the bounces I just looked at must not pause sending again
+            set_state(session, SEND_RESUMED_AT, datetime.now(UTC).isoformat())
 
 
 def run_now() -> bool:

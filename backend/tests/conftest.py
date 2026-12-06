@@ -68,3 +68,32 @@ def notifications(monkeypatch):
 
     monkeypatch.setattr(notify, "notify", record)
     return sent
+
+
+@pytest.fixture(autouse=True)
+def fake_dns(monkeypatch):
+    """No real DNS in tests: every domain has an MX record unless a test says otherwise.
+    Returns a dict to fill: {"bad.example": "nxdomain" | "noanswer" | "timeout" | "null-mx"}."""
+    from types import SimpleNamespace
+
+    import dns.exception
+    import dns.resolver
+
+    from app import mailer
+
+    answers: dict[str, str] = {}
+
+    def resolve(domain, rdtype, lifetime=None):
+        kind = answers.get(domain)
+        if kind == "nxdomain":
+            raise dns.resolver.NXDOMAIN()
+        if kind == "noanswer":
+            raise dns.resolver.NoAnswer()
+        if kind == "timeout":
+            raise dns.exception.Timeout()
+        exchange = "." if kind == "null-mx" else f"mx.{domain}."
+        return [SimpleNamespace(exchange=exchange)]
+
+    monkeypatch.setattr(dns.resolver, "resolve", resolve)
+    monkeypatch.setattr(mailer, "_mx_cache", {})
+    return answers

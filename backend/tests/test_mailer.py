@@ -422,3 +422,37 @@ def test_the_sent_mime_message_has_the_whole_footer_and_the_resume(session, cfg,
     [pdf] = [p for p in msg.iter_attachments()]
     assert pdf.get_content_type() == "application/pdf" and pdf.get_filename() == "resume.pdf"
     assert pdf.get_content() == b"%PDF-1.4 fake"
+
+
+# ---------- MX check before sending ----------
+
+
+@pytest.mark.parametrize(
+    ("kind", "has"), [(None, True), ("nxdomain", False), ("noanswer", False), ("null-mx", False)]
+)
+def test_has_mx(fake_dns, kind, has):
+    if kind:
+        fake_dns["acme.com"] = kind
+    assert mailer.has_mx("acme.com") is has
+
+
+def test_domain_without_mx_is_never_sent_and_is_rejected(session, cfg, engine, fake_dns):
+    fake_dns["no-mail.example"] = "nxdomain"
+    bad = approved_job(session, "hr@no-mail.example")
+    approved_job(session, "hr@good.com")
+    status = run()
+    assert status.sent == 1 and len(FakeSMTP.instances[0].sent) == 1
+    assert status.skipped == [
+        {"job_id": bad.id, "email": "hr@no-mail.example", "reason": mailer.NO_MX_REASON}
+    ]
+    session.refresh(bad)
+    assert bad.status == JobStatus.rejected and bad.reject_reason == mailer.NO_MX_REASON
+
+
+def test_dns_timeout_skips_but_keeps_the_job_approved(session, cfg, engine, fake_dns):
+    fake_dns["slow.example"] = "timeout"
+    job = approved_job(session, "hr@slow.example")
+    status = run()
+    assert status.sent == 0 and "MX lookup for slow.example failed" in status.skipped[0]["reason"]
+    session.refresh(job)
+    assert job.status == JobStatus.approved  # tried again next run

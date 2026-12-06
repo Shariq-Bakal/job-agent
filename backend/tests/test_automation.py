@@ -278,6 +278,33 @@ def test_bounce_rate_at_5_percent_is_fine(session, engine, notifications):
     assert automation.check_bounce_rate(session) is False and notifications == []
 
 
+def test_one_bounce_of_nine_does_not_pause(session, engine, notifications):
+    add_sent(session, 9, bounced=1)  # 11 %, but fewer than 20 sent: the rate means nothing yet
+    assert automation.check_bounce_rate(session) is False and notifications == []
+
+
+def test_under_20_sent_three_bounces_pause(session, engine, notifications):
+    add_sent(session, 10, bounced=2)
+    assert automation.check_bounce_rate(session) is False
+    job = Job(email="x@bad.com", email_domain="bad.com", status=JobStatus.bounced)
+    session.add(job)
+    session.commit()
+    now = datetime.now(UTC)
+    session.add(Application(job_id=job.id, email=job.email, subject="s", sent_at=now,
+                            status=ApplicationStatus.bounced, bounced_at=now))  # fmt: skip
+    session.commit()
+    assert automation.check_bounce_rate(session) is True
+    assert "3 bounces in 24 h" in automation.get_state(session, automation.SEND_PAUSED)
+
+
+def test_resume_sending_forgets_the_bounces_already_seen(session, engine, notifications):
+    add_sent(session, 20, bounced=4)  # 20 %: paused
+    assert automation.check_bounce_rate(session) is True
+    automation.resume("send")
+    assert automation.get_state(session, automation.SEND_PAUSED) is None
+    assert automation.check_bounce_rate(session) is False  # the same 4 bounces don't pause it again
+
+
 # ---------- limits ----------
 
 
