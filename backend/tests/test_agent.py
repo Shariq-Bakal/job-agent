@@ -717,7 +717,7 @@ REAL_LIKE_PROFILE = {
         ),
         (
             "React.js, Node.js, Express.js",
-            "Your post mentions Express.js and React.js, which I used to build BlogCraft.",
+            "Your post mentions React.js and Express.js, which I used to build BlogCraft.",  # React first
             "BlogCraft project (MERN Stack)",
         ),
         (
@@ -738,9 +738,125 @@ def test_react_job_never_links_to_the_vue_job():
     assert "LogicParadise" not in agent.profile_for(REAL_LIKE_PROFILE, job, "")["link"]
 
 
-def test_no_matching_tech_means_no_link():
+def test_no_matching_tech_means_the_true_fallback_link():
     job = Job(email="a@b.co", email_domain="b.co", technology="Rust")
-    assert "link" not in agent.profile_for(REAL_LIKE_PROFILE, job, "")
+    link = agent.profile_for(REAL_LIKE_PROFILE, job, "")["link"]
+    assert (
+        link == "I have 2+ years of experience as a developer, most recently at LogicParadise."
+    )  # first job
+    assert "link" not in agent.profile_for(
+        {"projects": REAL_LIKE_PROFILE["projects"]}, job, ""
+    )  # no job: none
+
+
+# ---------- email quality: no filler, frontend facts first, React named ----------
+
+FALLBACK = "I have 2+ years of experience as a developer, most recently at Accurate Source."
+
+
+def test_filler_is_removed_and_the_fallback_link_takes_its_place():
+    ai = (
+        "Hi Asha,\nI am applying for the Frontend Developer role with 2+ years of experience.\n"
+        "My recent projects demonstrate relevant full-stack expertise.\n"
+        "- Built BlogCraft\n- Built SecureParts\n- Built Job Agent"
+    )
+    _, body = agent.polish("s", ai, "Acme", FOOTER, link=FALLBACK)
+    assert "demonstrate" not in body
+    assert body.startswith(
+        "Hi Asha,\nI am applying for the Frontend Developer role.\n" + FALLBACK + "\n- Built BlogCraft"
+    )
+    assert body.count("2+ years") == 1
+
+
+@pytest.mark.parametrize(
+    "opening",
+    [
+        "I am applying for the Frontend Developer role and have 2+ years of experience.",
+        "I am applying for the Frontend Developer role. I have 2+ years of experience.",
+    ],
+)
+def test_years_are_not_said_twice_with_the_fallback_link(opening):
+    ai = f"Hi Asha,\n{opening}\n{FALLBACK}\n- Built BlogCraft\n- Built SecureParts\n- Built X"
+    _, body = agent.polish("s", ai, "Acme", FOOTER, link=FALLBACK)
+    assert body.startswith(f"Hi Asha,\nI am applying for the Frontend Developer role.\n{FALLBACK}\n")
+
+
+def test_filler_rule_keeps_true_lines_and_bullets():
+    ai = (
+        "Hi Asha,\nI am applying for the React role with 2+ years of experience.\n"
+        "Your post mentions React, which I used to build BlogCraft.\n"
+        "- BlogCraft: a MERN blog that showcases JWT auth\n- SecureParts\n- Job Agent"
+    )
+    link = "Your post mentions React, which I used to build BlogCraft."
+    _, body = agent.polish("s", ai, "Acme", FOOTER, link=link)
+    assert body == ai + "\n\n" + FOOTER  # nothing removed, nothing added
+
+
+FRONTEND_PROFILE = {
+    "projects": [
+        {
+            "name": "Job Agent - AI Job Application Automation",
+            "stack": "Python, FastAPI, Next.js, React, SQLite",
+            "facts": ["Built a full-stack app that collects LinkedIn posts with Playwright and React"],
+        },
+        {"name": "BlogCraft", "stack": "MERN Stack", "facts": ["Built a full-stack MERN blog with JWT auth"]},
+        {
+            "name": "RFQ Marketplace - SecureParts",
+            "stack": "MERN Stack",
+            "facts": ["Built an RFQ marketplace with role-based access control"],
+        },
+    ],
+    "experience": [
+        {
+            "role": "Full Stack Web App Engineer",
+            "company": "Accurate Source",
+            "facts": ["Built an order lookup app with Django REST APIs on PostgreSQL"],
+        },
+        {
+            "role": "Web Developer Trainee",
+            "company": "LogicParadise",
+            "facts": ["Built UI components with Vue.js and Vuetify for an AI repricer product"],
+        },
+    ],
+}
+
+
+def test_frontend_job_picks_frontend_facts_and_leaves_job_agent_out():
+    job = Job(email="a@b.co", email_domain="b.co", role="Frontend Developer", technology="React, HTML, CSS")
+    out = agent.profile_for(FRONTEND_PROFILE, job, "Hiring a Frontend Developer: React, HTML, CSS.")
+    sources = [f["from"] for f in out["facts"]]
+    assert "Job Agent" not in " ".join(sources)
+    assert {"BlogCraft project (MERN Stack)", "Web Developer Trainee at LogicParadise"} <= set(sources)
+    assert out["link"] == "Your post mentions React, which I used to build BlogCraft."
+
+
+def test_full_stack_job_may_still_use_job_agent():
+    job = Job(email="a@b.co", email_domain="b.co", role="Full Stack Developer", technology="Python, React")
+    out = agent.profile_for(FRONTEND_PROFILE, job, "Full Stack Developer: Python, React, Playwright.")
+    assert out["facts"][0]["from"].startswith("Job Agent")
+
+
+@pytest.mark.parametrize(
+    ("role", "frontend"),
+    [
+        ("Frontend Developer", True),
+        ("React JS Developer", True),
+        ("UI Developer (Vue)", True),
+        ("React Native Developer", False),
+        ("Full Stack Developer (React)", False),
+        ("MERN Stack Developer", False),
+    ],
+)
+def test_is_frontend_job(role, frontend):
+    assert agent.is_frontend_job(Job(email="a@b.co", email_domain="b.co", role=role)) is frontend
+
+
+def test_react_post_needs_react_in_the_email():
+    body = GOOD_BODY.replace("React", "Vue")
+    profile = dict(PROFILE)
+    assert "React" in agent.code_checks("s", body, profile, post_techs=["React"])[0]
+    assert agent.code_checks("s", GOOD_BODY, profile, post_techs=["React"]) == []
+    assert agent.code_checks("s", GOOD_BODY.replace("React", "MERN"), profile, post_techs=["Node.js"]) == []
 
 
 # Job #262: the post lists "Power BI"; the Accurate Source fact says "powered by Django".

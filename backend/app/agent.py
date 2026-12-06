@@ -183,7 +183,8 @@ WRITE_PROMPT = (
   "Built <project>, a <what it is> with <its tech>". Never mix skills from different facts
   in one bullet and never list loose skills.
 - Write the company name as in JOB (no ".com", "Pvt Ltd", "Private Limited").
-- Plain text. No placeholders, brackets, emojis or spam words.
+- Plain text. No placeholders, brackets, emojis or spam words. No filler like "My projects
+  demonstrate relevant expertise": every sentence must say something true and specific.
 - If JOB has "internship":true, be honest: the candidate already has 2+ years of experience
   and applies because they want to join and grow with the team. Never claim to be a student or fresher.
 JSON only: {"subject":str,"body":str}
@@ -199,7 +200,7 @@ in PROFILE (list any that don't). job_fits_candidate: true only if JOB is a soft
 role (internships and full-stack AI roles count; pure AI/ML or data science roles don't) whose
 main skills match PROFILE. Fresher, training-program, stipend, bond or low-salary jobs still fit. For an internship the email must say
 honestly that the candidate has 2+ years of experience and wants to join and grow with the team. Then rewrite the email fixing every issue, keeping only
-the greeting, the opening line, true claims, the linking sentence and the 3 bullets. End after the bullets: no GitHub link,
+the greeting, the opening line, true claims, the linking sentence and the 3 bullets (no filler like "my projects demonstrate expertise"). End after the bullets: no GitHub link,
 availability, resume line or sign-off (code adds a fixed footer; don't penalise their absence). Company name without ".com" / "Pvt Ltd".
 JSON only: {"score":1-10,"job_fits_candidate":bool,"issues":[str],"made_up_claims":[str],\
 "improved_subject":str,"improved_body":str}"""  # noqa: E501 (prompt text kept exactly as tuned)
@@ -307,6 +308,22 @@ CONTEXT_SCORE = 1  # once, if the project stack / job title mentions one
 MAIN_STACK_SCORE = 1.5  # instead, if the project's MAIN stack (its first item) matches: MERN for React
 REPEAT_PENALTY = 1.5  # per fact already taken from the same source
 MAX_FACTS_PER_SOURCE = 2
+# Frontend jobs: frontend work first (Vue/Vuetify UI at LogicParadise, React/MERN projects),
+# a Python-first project (Job Agent) only if nothing else is left.
+FRONTEND_ROLE_RE = re.compile(
+    r"front[\s-]?end|\bui\b|\breact(?:\.?js)?\b(?!\s*native)|\bvue|\bnext\.?js", re.I
+)
+FRONTEND_FACT_RE = re.compile(
+    r"\b(?:react(?:\.?js)?|vue(?:\.js)?|vuetify|vuex|next\.js|ui components?|front[\s-]?end|mern)\b", re.I
+)
+FRONTEND_BONUS = 4
+PYTHON_PROJECT_PENALTY = 10
+
+
+def is_frontend_job(job: Job) -> bool:
+    """'Frontend Developer', 'React JS Developer', 'UI Developer' (not 'React Native', not full stack)."""
+    role = job.role or ""
+    return bool(FRONTEND_ROLE_RE.search(role)) and not re.search(r"full[\s-]?stack|back[\s-]?end", role, re.I)
 
 
 def _fact_text(fact: str | dict) -> tuple[str, bool]:
@@ -342,6 +359,9 @@ def _fact_items(profile: dict, techs: list[set[str]]) -> list[dict]:
                     "fact": text,
                     "process_only": process_only,
                     "score": FACT_SCORE * _tech_hits(techs, text) + _stack_score(techs, p.get("stack", "")),
+                    # frontend work: the fact says so, or the project's MAIN stack is MERN / React / Vue
+                    "frontend": bool(FRONTEND_FACT_RE.search(f"{text} {p.get('stack', '').split(',')[0]}")),
+                    "python_first": p.get("stack", "").split(",")[0].strip().lower() == "python",
                 }
             )
     for e in profile.get("experience") or []:
@@ -358,6 +378,8 @@ def _fact_items(profile: dict, techs: list[set[str]]) -> list[dict]:
                     "process_only": process_only,
                     "score": FACT_SCORE * _tech_hits(techs, text)
                     + min(CONTEXT_SCORE, _tech_hits(techs, e.get("role", ""))),
+                    "frontend": bool(FRONTEND_FACT_RE.search(text)),
+                    "python_first": False,
                 }
             )
     for order, item in enumerate(items):
@@ -365,18 +387,23 @@ def _fact_items(profile: dict, techs: list[set[str]]) -> list[dict]:
     return items
 
 
-def ranked_facts(profile: dict, techs: list[set[str]], limit: int = 3) -> list[dict]:
+def ranked_facts(profile: dict, techs: list[set[str]], limit: int = 3, frontend: bool = False) -> list[dict]:
     """Pick the `limit` facts that best match THIS post, from different work where possible.
 
     At most 2 facts per source, and a second fact from the same source must beat the others
     clearly, so the email shows different work (BlogCraft, SecureParts, Accurate Source...).
     A process-only fact (code reviews, sprints) is never picked while a fact that matches one of
     the post's technologies is still left.
+    frontend=True (a frontend job): frontend facts get a bonus and a Python-first project
+    (Job Agent) comes last, only if nothing else is left.
     Greedy pick: O(limit * facts), with ~30 facts and limit 3.
     """
     chosen: list[dict] = []
     taken: dict[str, int] = {}
     pool = _fact_items(profile, techs)
+    if frontend:
+        for it in pool:
+            it["score"] += FRONTEND_BONUS * it["frontend"] - PYTHON_PROJECT_PENALTY * it["python_first"]
     while pool and len(chosen) < limit:
         matching_left = any(it["score"] > 0 and not it["process_only"] for it in pool)
         candidates = [it for it in pool if not (matching_left and it["process_only"])]
@@ -406,6 +433,9 @@ def link_sentence(facts: list[dict], post_techs: list[str], post_text: str = "")
     AND in the fact's own text (or, for a project, its listed stack)."""
     if post_text:
         post_techs = [t for t in post_techs if _hits(_tech_needles(t), post_text)]
+    wants_react = any(_hits(_tech_needles(t), "React") for t in post_techs)
+    if wants_react:  # the post asks for React: a fact that proves React goes first
+        facts = sorted(facts, key=lambda f: not _hits({"react"}, f"{f['fact']} {f['stack']}"))
     for fact in facts:
         text = f"{fact['fact']} {fact['stack']}"
         matched, used = [], set()
@@ -417,6 +447,8 @@ def link_sentence(facts: list[dict], post_techs: list[str], post_text: str = "")
         if matched:
             # in the order the fact says them: "MERN and Express.js", not "Express.js and MERN"
             matched.sort(key=lambda tech: _first_position(_tech_needles(tech), fact["fact"]))
+            # React keeps its place in the first two, even when the fact only says "MERN"
+            matched.sort(key=lambda tech: not (wants_react and _hits(_tech_needles(tech), "React")))
             where = (
                 f"which is the work I did at {fact['name']}"
                 if fact["kind"] == "job"
@@ -426,14 +458,25 @@ def link_sentence(facts: list[dict], post_techs: list[str], post_text: str = "")
     return None
 
 
+def fallback_link(profile: dict) -> str | None:
+    """No technology links the post to a fact: a plain true sentence instead of AI filler
+    ("My recent projects demonstrate relevant expertise.")."""
+    jobs = [e.get("company") for e in profile.get("experience") or [] if e.get("company")]
+    if not jobs:
+        return None
+    return f"I have 2+ years of experience as a developer, most recently at {jobs[0]}."
+
+
 def profile_for(profile: dict, job: Job, post_text: str = "") -> dict:
     """What the writer and reviewer need for THIS job: contact details, the 3 profile facts
     that best match the post (each tagged with its project or job), and a true "link" sentence.
     No loose skills list: bullets must come from real work, not "HTML5, CSS3 and Python"."""
     out = {k: profile[k] for k in CONTACT_KEYS if k in profile}
     post_techs = post_techs_of(job, post_text)
-    facts = ranked_facts(profile, [n for n in map(_tech_needles, post_techs) if n])
-    link = link_sentence(facts, post_techs, post_text)
+    facts = ranked_facts(
+        profile, [n for n in map(_tech_needles, post_techs) if n], frontend=is_frontend_job(job)
+    )
+    link = link_sentence(facts, post_techs, post_text) or fallback_link(profile)
     out["facts"] = [{k: f[k] for k in ("n", "from", "fact")} for f in facts]
     if link:
         out["link"] = link
@@ -585,6 +628,54 @@ GROW_LINE = "I am applying because I want to join and grow with your team."
 GROW_RE = re.compile(r"grow with", re.IGNORECASE)
 RELOCATE_RE = re.compile(r"relocat", re.IGNORECASE)
 YEARS_LINE_RE = re.compile(r"^.*2\+\s*years of experience.*$", re.IGNORECASE | re.MULTILINE)
+# Empty claims the AI adds when it has nothing true to say: "My recent projects demonstrate
+# relevant full-stack expertise." One sentence at a time, never in a bullet.
+FILLER_RE = re.compile(
+    r"\s*[^.!?\n]*\b(?:demonstrat\w*|showcas\w*|highlight\w*|reflect\w*|align\w* (?:well )?with|"
+    r"relevant (?:[\w-]+ )?(?:expertise|skills|experience)|passionate about|excited to|eager to apply|"
+    r"confident (?:that|in)|believe (?:that )?(?:i|my))\b[^.!?\n]*[.!?]",
+    re.IGNORECASE,
+)
+# The opening line's own "with 2+ years of experience" when the link sentence already says it.
+OPENING_YEARS_RE = re.compile(
+    r",?\s*(?:with|and (?:I )?have|having|bringing)\s+2\+\s*years of (?:professional )?experience|"
+    r"\s*\bI have 2\+\s*years of (?:professional )?experience\.",
+    re.I,
+)
+
+
+def drop_filler(body: str, keep: str | None = None) -> str:
+    """Remove filler sentences from non-bullet lines (never from the true link sentence)."""
+    out = []
+    for line in body.split("\n"):
+        if BULLET_RE.match(line) or (keep and keep in line):
+            out.append(line)
+            continue
+        cleaned = FILLER_RE.sub("", line).strip()
+        if cleaned or not line.strip():
+            out.append(cleaned if line.strip() else line)
+    return "\n".join(out)
+
+
+def ensure_link(body: str, link: str | None) -> str:
+    """The true link sentence, word for word, right after the opening line (code, not trust).
+    If it already says "2+ years of experience", the opening line doesn't say it twice."""
+    if not link:
+        return body
+    if link not in body:
+        lines = body.split("\n")
+        at = next((i for i, line in enumerate(lines) if YEARS_LINE_RE.match(line)), None)
+        if at is None:  # no opening line with the years: after the greeting
+            at = next((i for i, line in enumerate(lines) if GREETING_LINE_RE.match(line)), -1)
+        lines.insert(at + 1, link)
+        body = "\n".join(lines)
+    if YEARS_LINE_RE.search(link):
+        lines = body.split("\n")
+        for i, line in enumerate(lines):
+            if line != link and link not in line and YEARS_LINE_RE.match(line) and not BULLET_RE.match(line):
+                lines[i] = OPENING_YEARS_RE.sub("", line).strip()
+        body = "\n".join(line for line, old in zip(lines, body.split("\n"), strict=True) if line or not old)
+    return body
 
 
 # Characters models like to use that look odd in a plain-text email (or in some mail apps).
@@ -665,6 +756,7 @@ def polish(
     internship: bool = False,
     greet: str | None = None,
     name: str | None = None,
+    link: str | None = None,
 ) -> tuple[str, str]:
     """Small fixes in code, after the AI (cheaper and surer than another AI round):
     - "Hi <name>," when we know the recruiter's first name (greeting_name)
@@ -682,6 +774,7 @@ def polish(
     if internship and not GROW_RE.search(body) and (years := YEARS_LINE_RE.search(body)):
         body = body[: years.end()] + " " + GROW_LINE + body[years.end() :]
     body = without_ai_footer(body, name)
+    body = ensure_link(drop_filler(body, keep=link), link)
     if greet:
         body = set_greeting(body, greet)
     return plain_text(subject), plain_text(body) + "\n\n" + footer
@@ -832,6 +925,9 @@ def code_checks(
         problems.append(f"Wrong experience level (you have 2+ years): {level.group(0)!r}")
     if unknown := techs_not_in_profile(f"{subject}\n{ai_part}", profile, role, post_techs):
         problems.append(f"Mentions technologies not in your profile: {', '.join(unknown)}")
+    asks_react = any(_hits(_tech_needles(t), "React") for t in post_techs or [])
+    if asks_react and _hits({"react"}, json.dumps(profile)) and not _hits({"react"}, ai_part):
+        problems.append('The post asks for React: say "React" where it is true (MERN projects use React)')
     return problems
 
 
@@ -965,7 +1061,7 @@ def _review_with_reflection(
 
     def review_and_check(problems: list[str] | None) -> tuple[Review, str, list[str]]:
         review, model_used = review_email(v1, job, profile, problems, writer=writer)
-        _polish_review(review, job, footer, greet, full_profile.get("name"))
+        _polish_review(review, job, footer, greet, full_profile.get("name"), profile.get("link"))
         # code_checks use the FULL profile: any true number is allowed.
         left = code_checks(
             review.improved_subject,
@@ -1009,7 +1105,12 @@ def _apply_classification(job: Job, c: Classification) -> str | None:
 
 
 def _polish_review(
-    review: Review, job: Job, footer: str, greet: str | None = None, name: str | None = None
+    review: Review,
+    job: Job,
+    footer: str,
+    greet: str | None = None,
+    name: str | None = None,
+    link: str | None = None,
 ) -> None:
     """Apply polish() to the reviewer's improved subject and body, in place."""
     review.improved_subject, review.improved_body = polish(
@@ -1020,6 +1121,7 @@ def _polish_review(
         internship=is_internship(job.role),
         greet=greet,
         name=name,
+        link=link,
     )
 
 
