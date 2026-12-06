@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import Button from "@/components/Button";
 import { DraftView, ReviewPanel } from "@/components/DraftPanel";
 import { ErrorBox, Loading } from "@/components/Feedback";
+import JobTags from "@/components/JobTags";
 import StatusBadge from "@/components/StatusBadge";
 import { approveJob, draftJob, editDraft, getJob, updateJob } from "@/lib/api";
 
@@ -80,6 +81,7 @@ export default function JobDetail({ id }) {
         <h1 className="text-2xl font-bold">{job.role || "Unknown role"}</h1>
         <span className="text-gray-500">{job.company || ""}</span>
         <StatusBadge status={job.status} />
+        <JobTags tags={job.tags} />
         <span className="font-mono text-sm">{job.email}</span>
       </div>
       {job.reject_reason && (

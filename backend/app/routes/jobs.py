@@ -5,7 +5,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, func, select
 
 from app.db import get_session
-from app.filters import normalize_email, text_hash
+from app.filters import normalize_email, tags_text, text_hash
 from app.models import EmailDraft, Job, JobStatus, RawPost
 from app.old_sent import OLD_SCRIPT_REASON, emailed_by_old_script
 from app.schemas import JobCreate, JobDetail, JobList, JobUpdate
@@ -89,6 +89,7 @@ def create_job(data: JobCreate, session: Session = Depends(get_session)) -> Job:
         role=data.role,
         company=data.company,
         raw_post_id=raw_post_id,
+        tags=tags_text(data.post_text or ""),
     )
     if emailed_by_old_script(session, email):
         job.status, job.reject_reason = JobStatus.rejected, OLD_SCRIPT_REASON

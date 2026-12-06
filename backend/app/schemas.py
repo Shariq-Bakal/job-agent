@@ -102,6 +102,7 @@ class RecentDraft(BaseModel):
     role: str | None
     company: str | None
     status: JobStatus | None
+    tags: str | None = None
     written_by: str | None
     reviewed_by: str | None
     score: float | None

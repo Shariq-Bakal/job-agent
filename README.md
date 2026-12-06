@@ -153,7 +153,7 @@ An empty value (`KEY=`) means "use the default". Relative paths are relative to 
 | **Filtering** | | |
 | `RESUME_PATH` | `data/Shariq-Firdous-Resume.pdf` | The PDF attached to every email |
 | `PROFILE_PATH` | `data/my_profile.json` | The only facts the AI may use |
-| `MAX_YEARS_EXPERIENCE` | `3` | Jobs asking for more are rejected |
+| `MAX_YEARS_EXPERIENCE` | `4` | Jobs asking for more are rejected ("3-5 years" counts as 3) |
 | `ALLOWED_LOCATIONS` | `remote,work from home,wfh,srinagar,jammu,kashmir,j&k,bangalore,bengaluru,blr,hyderabad,hyd,secunderabad` | A post naming one of these is OK. A post naming another city without one of these is rejected. Empty = allow all. |
 | `MY_STACK` | `MERN, React, Node.js, Full Stack, Frontend, Backend, Python, Django, Vue, JavaScript` | Told to the AI relevance check |
 | **Scraping** | | |

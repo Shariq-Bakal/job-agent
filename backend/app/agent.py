@@ -163,6 +163,7 @@ CLASSIFY_PROMPT = (
 is_software_dev_role: a software DEVELOPER job (not writer, QA-only, DevOps-only, data/ML, design, sales, HR, medical...).
 Developer internships, trainee roles and full-stack AI roles ("AI Engineer (Full Stack + AI)")
 count as developer jobs; pure AI/ML, ML engineer and data science roles do not.
+Fresher, training-program, stipend, bond and low-salary developer jobs still count: pay is never a reason.
 matches_my_stack: the MAIN required skills are in the candidate's stack (not mainly Java/.NET/PHP/Go/mobile...).
 location_ok: remote/WFH, or onsite/hybrid in one of the CANDIDATE locations, or not stated.
 reason: one short sentence. Use null when unknown; never guess.
@@ -196,7 +197,7 @@ word for word if given; exactly 3 bullets, one per PROFILE.facts item (chosen fo
 don't penalise the choice), each naming its project or company (no mixed skill lists); no spam words; EVERY claim and number exists
 in PROFILE (list any that don't). job_fits_candidate: true only if JOB is a software developer
 role (internships and full-stack AI roles count; pure AI/ML or data science roles don't) whose
-main skills match PROFILE. For an internship the email must say
+main skills match PROFILE. Fresher, training-program, stipend, bond or low-salary jobs still fit. For an internship the email must say
 honestly that the candidate has 2+ years of experience and wants to join and grow with the team. Then rewrite the email fixing every issue, keeping only
 the greeting, the opening line, true claims, the linking sentence and the 3 bullets. End after the bullets: no GitHub link,
 availability, resume line or sign-off (code adds a fixed footer; don't penalise their absence). Company name without ".com" / "Pvt Ltd".

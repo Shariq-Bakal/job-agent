@@ -36,7 +36,7 @@ from sqlmodel import Session, select
 
 from app import db, notify
 from app.config import settings
-from app.filters import FilterResult, evaluate_post, text_hash
+from app.filters import FilterResult, evaluate_post, tags_text, text_hash
 from app.models import AppState, Job, JobStatus, RawPost
 from app.old_sent import OLD_SCRIPT_REASON, old_script_emails
 
@@ -344,6 +344,7 @@ def _fill_job(job: Job, raw: RawPost, result: FilterResult) -> None:
     job.author_name = raw.author
     job.technology = ", ".join(result.technologies) or None
     job.min_years = result.min_years
+    job.tags = tags_text(raw.text)
     job.status = JobStatus.new if result.passed else JobStatus.rejected
     job.reject_reason = result.reason
 

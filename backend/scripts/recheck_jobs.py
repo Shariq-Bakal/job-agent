@@ -5,6 +5,7 @@
     cd backend && .venv/bin/python -m scripts.recheck_jobs --ids 30,178   # only these jobs
     cd backend && .venv/bin/python -m scripts.recheck_jobs --rejected     # restore wrongly rejected jobs
     cd backend && .venv/bin/python -m scripts.recheck_jobs --location     # after ALLOWED_LOCATIONS changed
+    cd backend && .venv/bin/python -m scripts.recheck_jobs --tags         # fill Job.tags from the posts
 
 Layer 1: the rule filter (filters.evaluate_post + the AI-extracted role title if known).
 Layer 2: the AI relevance check (agent.classify_post) for jobs that pass layer 1.
@@ -28,7 +29,7 @@ from sqlmodel import or_, select
 
 from app import agent, db, llm, old_sent
 from app.config import settings
-from app.filters import evaluate_post, role_problem
+from app.filters import evaluate_post, role_problem, tags_text
 from app.models import Job, JobStatus, RawPost
 
 STATUSES = [JobStatus.new, JobStatus.drafted, JobStatus.needs_review, JobStatus.approved]
@@ -175,6 +176,7 @@ def recheck_rejected() -> dict:
                 continue
             before = job.reject_reason
             job.status, job.reject_reason = JobStatus.new, None
+            job.tags = tags_text(raw.text)
             session.add(job)
             session.commit()
             session.refresh(job)
@@ -199,6 +201,21 @@ def main_rejected() -> None:
         )
 
 
+def retag() -> Counter:
+    """Set Job.tags ("bond, stipend, training") from each job's saved post. No tokens."""
+    counts: Counter = Counter()
+    with db.new_session() as session:
+        rows = session.exec(select(Job, RawPost).where(Job.raw_post_id == RawPost.id)).all()
+        for job, raw in rows:
+            tags = tags_text(raw.text)
+            if tags != job.tags:
+                job.tags = tags
+                session.add(job)
+            counts.update(tags.split(", ") if tags else ["(none)"])
+        session.commit()
+    return counts
+
+
 def main() -> None:
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
     db.create_db_and_tables()
@@ -206,6 +223,8 @@ def main() -> None:
         return main_rejected()
     if "--location" in sys.argv:
         return main_location()
+    if "--tags" in sys.argv:
+        return print("Jobs per tag:", dict(retag().most_common()))
     ids = None
     if "--ids" in sys.argv:
         ids = [int(x) for x in sys.argv[sys.argv.index("--ids") + 1].split(",")]

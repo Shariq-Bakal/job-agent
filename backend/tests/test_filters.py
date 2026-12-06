@@ -147,7 +147,7 @@ def test_hiring_signal(text, expected):
         ("Angular developer", "angular"),
         ("ASP.NET developer", ".net"),
         ("C# .NET Core", ".net"),
-        ("Unpaid internship", "unpaid"),
+        ("Unpaid internship", None),  # any pay is fine now: only a Dashboard tag
         ("W2 only, no C2C", "c2c"),
         ("Sales executive", "sales"),
         ("USC/GC only", "usc/gc"),
@@ -548,3 +548,44 @@ def test_full_stack_ai_titles_are_developer_roles(title):
 )
 def test_pure_ai_ml_titles_are_still_rejected(title):
     assert f.title_problem(title).startswith("not a developer role")
+
+
+# ---------- tags: shown, never a reason to reject ----------
+
+POST_262_LIKE = (
+    "WE ARE HIRING - IT FRESHERS. Frontend Developer, React. Rs 10,000 stipend per month during the "
+    "3-month training period. 2-year bond applicable. Hybrid, Hyderabad. Apply: career@orange.com"
+)
+
+
+@pytest.mark.parametrize(
+    ("text", "tags"),
+    [
+        (POST_262_LIKE, ["bond", "stipend", "training", "fresher"]),
+        ("Unpaid internship for React developers", ["unpaid"]),
+        ("Hiring MERN trainees", ["training"]),
+        ("React developer, 2 years, Bangalore", []),
+        ("James Bond fan? Email bond@acme.com", ["bond"]),  # only the word in the text, not the email
+    ],
+)
+def test_job_tags(text, tags):
+    assert f.job_tags(text) == tags
+
+
+def test_bond_stipend_training_and_fresher_posts_are_kept():
+    result = evaluate(POST_262_LIKE, MAX_YEARS_EXPERIENCE=4)
+    assert result.passed, result.reason
+
+
+def test_four_years_is_kept_and_five_is_not():
+    four = "Hiring React developer, 4+ years, remote. Apply: hr@acme.com"
+    five = four.replace("4+", "5+")
+    assert evaluate(four, MAX_YEARS_EXPERIENCE=4).passed
+    assert evaluate(five, MAX_YEARS_EXPERIENCE=4).reason == "needs 5+ years (max 4)"
+    assert evaluate("Hiring React developer, 3-5 years, remote. hr@acme.com", MAX_YEARS_EXPERIENCE=4).passed
+
+
+def test_default_max_years_is_4():
+    from app.config import Settings
+
+    assert Settings.model_fields["MAX_YEARS_EXPERIENCE"].default == 4

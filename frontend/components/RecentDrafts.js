@@ -1,5 +1,6 @@
 // "Recent drafts": which model wrote and which reviewed each draft, its score and token cost.
 import Link from "next/link";
+import JobTags from "@/components/JobTags";
 import StatusBadge from "@/components/StatusBadge";
 
 const model = (label) => (label ? label.split(":").slice(1).join(":") : "—"); // "writer:groq:x" -> "groq:x"
@@ -27,7 +28,8 @@ export default function RecentDrafts({ drafts }) {
                   <Link href={`/jobs/${d.job_id}`} className="text-blue-700 hover:underline">
                     {d.role || "Unknown role"}
                     {d.company ? ` · ${d.company}` : ""}
-                  </Link>
+                  </Link>{" "}
+                  <JobTags tags={d.tags} />
                 </td>
                 <td className="py-1 pr-3">
                   <StatusBadge status={d.status} />

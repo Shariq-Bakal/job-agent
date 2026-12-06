@@ -119,7 +119,6 @@ REJECT_WORDS = [
         ("principal", ("principal",), r"\bprincipal\b"),
         ("architect", ("architect",), r"\barchitect\b"),
         ("manager", ("manager",), r"\bmanager\b"),
-        ("unpaid", ("unpaid",), r"\bunpaid\b"),
         ("sales", ("sales",), r"\bsales\b"),
         ("c2c", ("c2c",), r"\bc2c\b"),
         ("w2", ("w2",), r"\bw2\b"),
@@ -168,6 +167,31 @@ def min_years_required(text: str) -> int | None:
     if numbers:
         return min(numbers)
     return 0 if FRESHER_RE.search(text) else None
+
+
+# ---------- tags: shown on the Dashboard, never a reason to reject ----------
+
+# Any developer job is kept, whatever it pays. These words only tell me what to look at.
+JOB_TAG_PATTERNS = {
+    "bond": re.compile(r"\bbond\b|\bservice agreement\b", re.IGNORECASE),
+    "stipend": re.compile(r"\bstipend\b", re.IGNORECASE),
+    "training": re.compile(
+        r"\btraining (?:period|program(?:me)?)\b|\bpaid training\b|\btrainees?\b", re.IGNORECASE
+    ),
+    "unpaid": re.compile(r"\bunpaid\b", re.IGNORECASE),
+    "fresher": FRESHER_RE,
+}
+
+
+def job_tags(text: str) -> list[str]:
+    """['bond', 'stipend', 'training', ...] found in the post, in this fixed order."""
+    clean = strip_emails_and_urls(text or "")
+    return [tag for tag, pattern in JOB_TAG_PATTERNS.items() if pattern.search(clean)]
+
+
+def tags_text(text: str) -> str | None:
+    """job_tags as the Job.tags column stores them: "bond, stipend" (None if there are none)."""
+    return ", ".join(job_tags(text)) or None
 
 
 # ---------- technologies ----------

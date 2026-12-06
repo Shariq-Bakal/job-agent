@@ -62,6 +62,7 @@ class Job(SQLModel, table=True):
     location: str | None = None
     status: JobStatus = Field(default=JobStatus.new, index=True)
     reject_reason: str | None = None
+    tags: str | None = None  # "bond, stipend, training" from the post: shown, never a reject reason
     notes: str | None = None
     created_at: datetime = Field(default_factory=utcnow, index=True)
 

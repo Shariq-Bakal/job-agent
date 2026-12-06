@@ -607,3 +607,10 @@ def test_run_js_gives_up_on_a_frozen_page(browser_page):
     browser_page.wait_for_timeout(200)
     with pytest.raises(PlaywrightTimeoutError):
         scraper._run_js(browser_page, scraper.EXTRACT_JS, timeout_ms=1000)
+
+
+def test_jobs_are_tagged_from_their_post_but_not_rejected(session):
+    post = dict(GOOD, text=GOOD["text"] + " Stipend during the training period, 1-year bond.")
+    scraper.save_posts(session, [post])
+    [job] = session.exec(select(Job)).all()
+    assert job.status == JobStatus.new and job.tags == "bond, stipend, training"

@@ -1,5 +1,6 @@
 "use client";
 import { useRouter } from "next/navigation";
+import JobTags from "./JobTags";
 import StatusBadge from "./StatusBadge";
 
 // Clicking a row opens the job detail page.
@@ -11,7 +12,7 @@ export default function JobTable({ jobs }) {
       <table className="w-full text-left text-sm">
         <thead className="bg-gray-50 text-gray-600">
           <tr>
-            {["Email", "Role", "Company", "Tech", "Years", "Status", "Reject reason"].map((h) => (
+            {["Email", "Role", "Company", "Tech", "Years", "Tags", "Status", "Reject reason"].map((h) => (
               <th key={h} className="px-3 py-2 font-medium">
                 {h}
               </th>
@@ -30,6 +31,9 @@ export default function JobTable({ jobs }) {
               <td className="px-3 py-2">{job.company || "–"}</td>
               <td className="px-3 py-2 text-xs">{job.technology || "–"}</td>
               <td className="px-3 py-2">{job.min_years ?? "–"}</td>
+              <td className="px-3 py-2">
+                <JobTags tags={job.tags} />
+              </td>
               <td className="px-3 py-2">
                 <StatusBadge status={job.status} />
               </td>

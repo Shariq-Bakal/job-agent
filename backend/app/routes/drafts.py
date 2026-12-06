@@ -208,6 +208,7 @@ def recent_drafts(
             "role": jobs[d.job_id].role if d.job_id in jobs else None,
             "company": jobs[d.job_id].company if d.job_id in jobs else None,
             "status": jobs[d.job_id].status if d.job_id in jobs else None,
+            "tags": jobs[d.job_id].tags if d.job_id in jobs else None,
             "written_by": v1s[d.job_id].model_used if d.job_id in v1s else None,
             "reviewed_by": d.model_used,
             "score": d.reviewer_score,

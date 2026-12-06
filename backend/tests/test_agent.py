@@ -507,6 +507,7 @@ def test_recent_drafts_show_writer_reviewer_and_tokens(setup, client):
     assert row["reviewed_by"] == "reviewer:groq:reviewer-model"
     assert row["written_by"].split(":", 1)[1] != row["reviewed_by"].split(":", 1)[1]
     assert row["score"] == 8
+    assert row["tags"] is None  # "bond, stipend" etc. when the post has them
 
 
 # ---------- layer 2: the AI relevance check ----------

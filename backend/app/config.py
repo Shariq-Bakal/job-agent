@@ -75,7 +75,7 @@ class Settings(BaseSettings):
     # Filtering
     RESUME_PATH: str = str(DATA_DIR / "Shariq-Firdous-Resume.pdf")
     PROFILE_PATH: str = str(DATA_DIR / "my_profile.json")
-    MAX_YEARS_EXPERIENCE: int = Field(default=3, ge=0, le=40)
+    MAX_YEARS_EXPERIENCE: int = Field(default=4, ge=0, le=40)
     # Words that make a job's location OK. A post naming ANOTHER city/country without one of
     # these is rejected (onsite elsewhere). A post that doesn't say where is left to the AI.
     # Empty = allow everything.
