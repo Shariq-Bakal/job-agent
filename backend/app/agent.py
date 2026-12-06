@@ -651,6 +651,10 @@ OPENING_YEARS_RE = re.compile(
 )
 
 
+# "2+ years experience" / "2 + yrs of experience" -> the exact phrase the checks ask for
+YEARS_PHRASE_RE = re.compile(r"\b2\s*\+\s*(?:years|yrs)\.?(?:\s+of)?\s+experience\b", re.IGNORECASE)
+
+
 def drop_filler(body: str, keep: str | None = None) -> str:
     """Remove filler sentences from non-bullet lines (never from the true link sentence)."""
     out = []
@@ -781,6 +785,7 @@ def polish(
     if internship and not GROW_RE.search(body) and (years := YEARS_LINE_RE.search(body)):
         body = body[: years.end()] + " " + GROW_LINE + body[years.end() :]
     body = without_ai_footer(body, name)
+    body = YEARS_PHRASE_RE.sub("2+ years of experience", body)
     body = ensure_link(drop_filler(body, keep=link), link)
     if greet:
         body = set_greeting(body, greet)

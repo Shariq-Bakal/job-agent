@@ -1185,3 +1185,10 @@ def test_allowed_place_found(text, found):
     from app.filters import allowed_place_found
 
     assert allowed_place_found(text, ["hyderabad", "bengaluru", "remote"]) is found
+
+
+@pytest.mark.parametrize("said", ["2+ years experience", "2 + yrs of experience", "2+ years of experience"])
+def test_years_phrase_is_made_exact(said):
+    ai = f"Hi Asha,\nI am applying for the React role with {said}.\n- Built BlogCraft\n- Built A\n- Built B"
+    _, body = agent.polish("s", ai, "Acme", FOOTER)
+    assert "with 2+ years of experience." in body
