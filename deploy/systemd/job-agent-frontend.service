@@ -1,0 +1,19 @@
+# Job Agent Dashboard (Next.js) on http://localhost:3000. Installed by: scripts/service.sh install
+[Unit]
+Description=Job Agent frontend (Next.js, port 3000)
+After=job-agent-backend.service
+Wants=job-agent-backend.service
+
+[Service]
+Type=simple
+WorkingDirectory=@APP_DIR@/frontend
+# systemd doesn't load nvm: the installer writes the folder of your current node here.
+Environment=PATH=@NODE_BIN@:/usr/local/bin:/usr/bin:/bin
+Environment=NEXT_TELEMETRY_DISABLED=1
+# Same as start.sh (npm run dev): code changes show up without a rebuild.
+ExecStart=@NODE_BIN@/npm run dev
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

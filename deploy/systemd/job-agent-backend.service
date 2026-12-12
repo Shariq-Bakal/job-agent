@@ -1,0 +1,19 @@
+# Job Agent API (FastAPI) on http://127.0.0.1:8010. Installed by: scripts/service.sh install
+[Unit]
+Description=Job Agent backend (FastAPI, port 8010)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=@APP_DIR@/backend
+# 127.0.0.1 only: the API can send emails, it must not be reachable from the network.
+# No --reload here: a service should not restart itself on every file save.
+ExecStart=@APP_DIR@/backend/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8010
+Environment=PYTHONUNBUFFERED=1
+Restart=on-failure
+RestartSec=10
+# The scheduler may be in the middle of sending: give it time to stop cleanly.
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target
