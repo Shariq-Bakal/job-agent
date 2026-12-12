@@ -396,20 +396,12 @@ def step_send(deps: Deps) -> StepResult:
 
 
 def bounce_pause_reason(rate: float, bounced: int, sent: int) -> str | None:
-    """Why sending should pause, or None.
-    - at least BOUNCE_RATE_MIN_SENT (20) sent in 24 h: the 5 % rule
-    - fewer sent: only after MAX_BOUNCES_FEW_SENT (3) bounces (1 of 9 is bad luck, not a pattern)"""
-    if sent >= settings.BOUNCE_RATE_MIN_SENT:
-        if bounced and rate > settings.MAX_BOUNCE_RATE:
-            return (
-                f"Bounce rate {rate:.0%} ({bounced} bounced of {sent} sent in 24 h, "
-                f"limit {settings.MAX_BOUNCE_RATE:.0%})"
-            )
-        return None
-    if bounced >= settings.MAX_BOUNCES_FEW_SENT:
+    """Why sending should pause, or None: at least MIN_BOUNCES_TO_PAUSE (3) bounces in 24 h
+    AND a bounce rate above MAX_BOUNCE_RATE (5 %)."""
+    if bounced >= settings.MIN_BOUNCES_TO_PAUSE and rate > settings.MAX_BOUNCE_RATE:
         return (
-            f"{bounced} bounces in 24 h ({sent} sent; under {settings.BOUNCE_RATE_MIN_SENT} sent "
-            f"the limit is {settings.MAX_BOUNCES_FEW_SENT} bounces)"
+            f"{bounced} bounced of {sent} sent in 24 h ({rate:.0%}; pauses at "
+            f"{settings.MIN_BOUNCES_TO_PAUSE}+ bounces and over {settings.MAX_BOUNCE_RATE:.0%})"
         )
     return None
 
@@ -418,9 +410,11 @@ def check_bounce_rate(session: Session) -> bool:
     """Pause sending if too many emails bounced in the last 24 h (counted from the last
     "Resume sending" click, if that is later). True = paused now."""
     resumed = get_state(session, SEND_RESUMED_AT)
-    rate, bounced, sent = mailer.bounce_rate(session, datetime.fromisoformat(resumed) if resumed else None)
+    since = datetime.fromisoformat(resumed) if resumed else None
+    rate, bounced, sent = mailer.bounce_rate(session, since)
     reason = bounce_pause_reason(rate, bounced, sent)
     if reason:
+        reason += ". Bounced: " + "; ".join(mailer.bounced_jobs(session, since))
         pause(
             session,
             SEND_PAUSED,

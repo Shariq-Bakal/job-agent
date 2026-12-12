@@ -112,11 +112,10 @@ class Settings(BaseSettings):
     UNUSUAL_TRAFFIC_PAUSE_HOURS: int = Field(default=48, ge=1, le=24 * 14)
     MAX_DRAFTS_PER_RUN: int = Field(default=20, ge=0, le=200)  # caps AI cost per run
     MIN_REVIEW_SCORE: int = Field(default=8, ge=1, le=10)  # reviewer score needed to auto-send
-    MAX_BOUNCE_RATE: float = Field(default=0.05, ge=0, le=1)  # above this (24 h): stop sending
-    # The rate only means something with enough emails: below this many sent in 24 h,
-    # sending pauses after MAX_BOUNCES_FEW_SENT bounces instead (1 of 9 is not a pattern).
-    BOUNCE_RATE_MIN_SENT: int = Field(default=20, ge=1, le=1000)
-    MAX_BOUNCES_FEW_SENT: int = Field(default=3, ge=1, le=100)
+    # Sending pauses only when BOTH are true in the last 24 h: at least MIN_BOUNCES_TO_PAUSE
+    # bounces AND a bounce rate above MAX_BOUNCE_RATE (1 of 9 is bad luck, not a pattern).
+    MAX_BOUNCE_RATE: float = Field(default=0.05, ge=0, le=1)
+    MIN_BOUNCES_TO_PAUSE: int = Field(default=3, ge=1, le=100)
     DAILY_SUMMARY_HOUR: int = Field(default=21, ge=0, le=23)  # 21 = 9 PM, your local time
     # Other job sources (app/sources): they only FIND jobs, nothing is submitted on a website.
     REMOTE_BOARDS_EVERY_HOURS: float = Field(default=6, ge=6, le=48)  # Remotive allows 4 calls a day

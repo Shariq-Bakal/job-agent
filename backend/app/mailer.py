@@ -189,6 +189,23 @@ def bounce_rate(session: Session, since: datetime | None = None) -> tuple[float,
     return (bounced / total if total else 0.0), bounced, sent
 
 
+MAX_BOUNCES_LISTED = 10
+
+
+def bounced_jobs(session: Session, since: datetime | None = None) -> list[str]:
+    """'#123 hr@acme.com (Acme)' for each bounce in the same window as bounce_rate()."""
+    window_start = datetime.now(UTC) - BOUNCE_WINDOW
+    since = max(since, window_start) if since else window_start
+    rows = session.exec(
+        select(Application.job_id, Application.email, Job.company)
+        .join(Job, Job.id == Application.job_id)
+        .where(Application.bounced_at >= since)
+        .order_by(Application.bounced_at.desc())
+        .limit(MAX_BOUNCES_LISTED)
+    ).all()
+    return [f"#{job_id} {email}" + (f" ({company})" if company else "") for job_id, email, company in rows]
+
+
 def sent_today_to_domain(session: Session, domain: str) -> int:
     """Emails sent today to addresses at this domain."""
     return session.exec(

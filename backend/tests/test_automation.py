@@ -267,27 +267,29 @@ def add_sent(session, n, bounced=0):
     session.commit()
 
 
-def test_bounce_rate_above_5_percent_pauses_sending(session, engine, notifications):
-    add_sent(session, 20, bounced=2)  # 10 %
+def test_three_bounces_over_5_percent_pause_and_name_the_jobs(session, engine, notifications):
+    add_sent(session, 20, bounced=3)  # 15 %
     assert automation.check_bounce_rate(session) is True
-    assert "Bounce rate 10%" in automation.get_state(session, automation.SEND_PAUSED)
+    reason = automation.get_state(session, automation.SEND_PAUSED)
+    assert "3 bounced of 20 sent in 24 h (15%" in reason
+    assert "#1 r0@c0.com" in reason and "#3 r2@c2.com" in reason  # which jobs bounced
     assert notifications[0][0] == "Sending stopped"
 
 
-def test_bounce_rate_at_5_percent_is_fine(session, engine, notifications):
-    add_sent(session, 20, bounced=1)  # exactly 5 %: not above
+def test_two_bounces_never_pause_even_at_a_high_rate(session, engine, notifications):
+    add_sent(session, 9, bounced=2)  # 22 %, but only 2 bounces
     assert automation.check_bounce_rate(session) is False and notifications == []
 
 
-def test_one_bounce_of_nine_does_not_pause(session, engine, notifications):
-    add_sent(session, 9, bounced=1)  # 11 %, but fewer than 20 sent: the rate means nothing yet
+def test_three_bounces_at_5_percent_or_less_do_not_pause(session, engine, notifications):
+    add_sent(session, 60, bounced=3)  # exactly 5 %: not above
     assert automation.check_bounce_rate(session) is False and notifications == []
 
 
-def test_under_20_sent_three_bounces_pause(session, engine, notifications):
+def test_third_bounce_pauses(session, engine, notifications):
     add_sent(session, 10, bounced=2)
     assert automation.check_bounce_rate(session) is False
-    job = Job(email="x@bad.com", email_domain="bad.com", status=JobStatus.bounced)
+    job = Job(email="x@bad.com", email_domain="bad.com", company="BadCo", status=JobStatus.bounced)
     session.add(job)
     session.commit()
     now = datetime.now(UTC)
@@ -295,7 +297,8 @@ def test_under_20_sent_three_bounces_pause(session, engine, notifications):
                             status=ApplicationStatus.bounced, bounced_at=now))  # fmt: skip
     session.commit()
     assert automation.check_bounce_rate(session) is True
-    assert "3 bounces in 24 h" in automation.get_state(session, automation.SEND_PAUSED)
+    reason = automation.get_state(session, automation.SEND_PAUSED)
+    assert "3 bounced of 11 sent" in reason and f"#{job.id} x@bad.com (BadCo)" in reason
 
 
 def test_resume_sending_forgets_the_bounces_already_seen(session, engine, notifications):
