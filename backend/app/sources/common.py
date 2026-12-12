@@ -169,6 +169,17 @@ def location_problem(listing: Listing, allowed: list[str]) -> str | None:
     return f"onsite outside my locations: {where or 'location not given'}"[:MAX_REASON_CHARS]
 
 
+# Website titles only (LinkedIn's rules are unchanged): senior levels the shared reject words
+# miss, and engineering roles that are not on my stack.
+SOURCE_TITLE_REJECT_RE = re.compile(
+    r"\b(?:staff|director|head of|vp|member of technical staff|network|security|devsecops|secops|"
+    r"finops|data engineer\w*|data infrastructure|data platform|analytics|kernels?|inference|"
+    r"sdet|in test|qa|ci engineer|site reliability|infrastructure|ml|machine learning|"
+    r"ai training|fraud|forward[- ]deployed|deployment engineer|solutions? engineer|support)\b",
+    re.IGNORECASE,
+)
+
+
 def listing_problem(listing: Listing) -> str | None:
     """The first failing check, or None. Same rules as LinkedIn posts: developer role on my
     stack, no senior / lead / wrong stack, at most MAX_YEARS_EXPERIENCE years, my locations."""
@@ -183,6 +194,8 @@ def listing_problem(listing: Listing) -> str | None:
         return problem[:MAX_REASON_CHARS]
     if word := find_reject_word(title):
         return f"reject word: {word}"
+    if match := SOURCE_TITLE_REJECT_RE.search(title):
+        return f"not my kind of role: {match.group(0)}"
     years = listing.years if listing.years is not None else min_years_required(listing.description)
     if years is not None and years > settings.MAX_YEARS_EXPERIENCE:
         return f"needs {years}+ years (max {settings.MAX_YEARS_EXPERIENCE})"
@@ -200,7 +213,8 @@ NOT_RECRUITER_LOCAL_RE = re.compile(
     r"^(?:privacy|dpo|gdpr|data[._-]?protection|legal|security|support|help|helpdesk|info|contact|"
     r"press|media|pr|accessibility|accommodations?|ada|eeo|compliance|abuse|billing|sales|"
     r"marketing|partners?|investors?|ir|feedback|webmaster|admin|team|office|accounts?|finance|"
-    r"disability|reasonable[._-]?accommodations?)(?:[._-].*)?$",
+    r"disability|reasonable[._-]?accommodations?|candidate[._-]?accommodations?|accessible\w*|"
+    r"securityreporting)(?:[._-].*)?$",
     re.IGNORECASE,
 )
 BOARD_DOMAINS = (
@@ -211,17 +225,43 @@ BOARD_DOMAINS = (
 RECRUITER_LOCAL_RE = re.compile(r"hr|career|job|talent|recruit|hiring|people|apply|resume|cv", re.IGNORECASE)
 
 
+# An address only counts when the text around it asks for applications ("send your CV to ...").
+# Career pages are full of other addresses: accommodation, fraud reports, general questions.
+APPLY_CONTEXT_RE = re.compile(
+    r"\b(?:send|share|e-?mail|mail|forward|submit|drop)\b[^.\n]{0,40}\b(?:cv|resume|résumé|"
+    r"application|profile|portfolio)s?\b|\bapply\b[^.\n]{0,30}\b(?:by|via|through|at|to)\b[^.\n]{0,15}"
+    r"\be-?mail|\b(?:cv|resume|résumé)s?\b[^.\n]{0,30}\bto\b|\binterested\b[^.\n]{0,40}\b(?:email|write|reach)",
+    re.IGNORECASE,
+)
+NOT_APPLY_CONTEXT_RE = re.compile(
+    r"accommodat|disabilit|accessib|fraud|scam|phishing|security|privacy|personal data|gdpr|"
+    r"equal opportunit|report\b|suspicious|impersonat|questions?\b|inquir",
+    re.IGNORECASE,
+)
+CONTEXT_CHARS = 160  # how far before the address we look
+
+
+def _sentence_before(text: str, email: str) -> str:
+    i = text.lower().find(email)
+    if i < 0:
+        return ""
+    before = text[max(0, i - CONTEXT_CHARS) : i]
+    start = max(before.rfind(". "), before.rfind("\n"))  # the sentence the address is in
+    return before[start + 1 :] if start >= 0 else before
+
+
 def recruiter_email(text: str) -> str | None:
-    """A recruiter / HR address written in the job text, or None.
-    "careers@" / "hr@" style addresses come first; privacy@, legal@ ... are never used."""
-    candidates = [
-        e
-        for e in extract_emails(normalize_text(text))
-        if not NOT_RECRUITER_LOCAL_RE.match(e.split("@", 1)[0])
-        and not e.split("@", 1)[1].endswith(BOARD_DOMAINS)
-    ]
-    preferred = [e for e in candidates if RECRUITER_LOCAL_RE.search(e.split("@", 1)[0])]
-    return (preferred or candidates or [None])[0]
+    """A recruiter / HR address the post asks you to send applications to, or None.
+    privacy@, legal@, accommodation or fraud-report addresses are never used."""
+    text = normalize_text(text)
+    for email in extract_emails(text):
+        local, domain = email.split("@", 1)
+        if NOT_RECRUITER_LOCAL_RE.match(local) or domain.endswith(BOARD_DOMAINS):
+            continue
+        context = _sentence_before(text, email)
+        if APPLY_CONTEXT_RE.search(context) and not NOT_APPLY_CONTEXT_RE.search(context):
+            return email
+    return None
 
 
 # ---------- de-duplication + saving ----------

@@ -125,13 +125,38 @@ def test_stated_years_win_over_the_description():
 # ---------- recruiter email ----------
 
 
-def test_recruiter_email_prefers_hr_addresses_and_skips_privacy():
-    text = "Questions: privacy@acme.com. Apply: send CV to careers@acme.com or hello@acme.com"
-    assert recruiter_email(text) == "careers@acme.com"
-    assert recruiter_email("Write to hello@acme.com") == "hello@acme.com"
-    assert recruiter_email("accommodations@acme.com or legal@acme.com") is None
-    assert recruiter_email("Apply at jobs@remoteok.com") is None  # the board, not the company
-    assert recruiter_email("No email here") is None
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Send your CV to careers@acme.com",
+        "Interested candidates can email their resume to hiring@acme.com.",
+        "To apply, share your profile with talent@acme.com",
+        "Apply via email: jobs@acme.com",
+    ],
+)
+def test_recruiter_email_when_the_post_asks_for_applications(text):
+    assert recruiter_email(text).endswith("@acme.com")
+
+
+# Real sentences from career pages (2026-12-12): none of these is a place to send a CV.
+@pytest.mark.parametrize(
+    "text",
+    [
+        "If you receive messages from any other domain, report the incident to: securityreporting@acme.com",
+        "If you require a reasonable accommodation to apply for a job, please contact us at hr@acme.com",
+        "If you need an accommodation to participate in the application process, please contact hr@acme.com",
+        "We are committed to persons with disabilities. Please email accessibleinterviewing@acme.com",
+        "For general and additional inquiries, please contact us at careers@acme.com.",
+        "If you have any questions please contact jobs@acme.com.",
+        "To report a fraudulent job posting, please contact us at talentacquisition@acme.com",
+        "If you need an accommodation due to a disability, please contact us at careers@acme.com.",
+        "Questions: privacy@acme.com",
+        "Send your CV to jobs@remoteok.com",  # the board, not the company
+        "No email here",
+    ],
+)
+def test_no_recruiter_email_in_boilerplate(text):
+    assert recruiter_email(text) is None
 
 
 def test_html_to_text():
@@ -181,7 +206,9 @@ def test_ingest_skips_known_ids_and_duplicates(session):
 def test_ingest_never_reuses_an_email_or_one_the_old_script_used(session):
     session.add(PreviouslyEmailed(email="hr@oldco.com"))
     session.commit()
-    counts = ingest(session, [listing(company="OldCo", description=DESC + " Email hr@oldco.com")])
+    counts = ingest(
+        session, [listing(company="OldCo", description=DESC + " Send your resume to hr@oldco.com")]
+    )
     assert counts.duplicates == 1 and counts.emailed == 0
 
 
@@ -266,3 +293,12 @@ def test_age_limit_applies_to_job_boards_not_career_pages():
     old = datetime.now(UTC) - timedelta(days=90)
     assert listing_problem(listing(source="jobicy", posted_at=old)).startswith("older than")
     assert listing_problem(listing(source="greenhouse", posted_at=old)) is None
+
+
+@pytest.mark.parametrize(
+    "title",
+    ["Staff Software Engineer", "Network Engineer", "Security Engineer Intern", "Software Engineer in Test",
+     "Data Engineer", "Forward Deployed Engineer", "FinOps Engineer"],
+)  # fmt: skip
+def test_website_titles_off_my_stack_are_rejected(title):
+    assert listing_problem(listing(title=title)).startswith("not my kind of role")
