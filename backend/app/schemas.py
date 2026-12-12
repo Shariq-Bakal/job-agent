@@ -169,6 +169,7 @@ class SendStatusOut(BaseModel):
 class StatsOut(BaseModel):
     jobs_by_status: dict[str, int]
     found_today_by_source: dict[str, int]  # jobs found today that passed the filters
+    apply_manually_recent: int  # website jobs to apply to, from the last 14 days
     total_jobs: int
     sent_today: int
     daily_limit: int

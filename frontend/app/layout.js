@@ -9,6 +9,7 @@ export const metadata = {
 const LINKS = [
   { href: "/", label: "Dashboard" },
   { href: "/jobs", label: "Jobs" },
+  { href: "/apply", label: "Apply manually" },
   { href: "/tracker", label: "Tracker" },
   { href: "/replies", label: "Replies" },
 ];

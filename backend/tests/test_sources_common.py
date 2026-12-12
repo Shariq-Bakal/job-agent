@@ -302,3 +302,17 @@ def test_age_limit_applies_to_job_boards_not_career_pages():
 )  # fmt: skip
 def test_website_titles_off_my_stack_are_rejected(title):
     assert listing_problem(listing(title=title)).startswith("not my kind of role")
+
+
+def test_posted_date_is_kept_in_utc_and_filled_in_later(session):
+    from datetime import datetime, timedelta, timezone
+
+    new_york = timezone(timedelta(hours=-4))
+    posted = datetime(2026, 12, 1, 20, 0, tzinfo=new_york)  # = 2 Dec 00:00 UTC
+    ingest(session, [listing(external_id="d1", posted_at=posted)])
+    job = session.exec(select(Job)).one()
+    assert job.posted_at.replace(tzinfo=None) == datetime(2026, 12, 2, 0, 0)
+    job.posted_at = None  # a job saved before dates were kept
+    session.commit()
+    counts = ingest(session, [listing(external_id="d1", posted_at=posted)])
+    assert counts.known == 1 and session.get(Job, job.id).posted_at is not None

@@ -308,10 +308,11 @@ def ingest(session: Session, listings: list[Listing]) -> IngestCounts:
     seen_ids: set[tuple[str, str]] = set()
     for listing in listings:
         ident = (listing.source, str(listing.external_id))
-        if (
-            ident in seen_ids
-            or session.exec(select(Job.id).where(Job.source == ident[0], Job.external_id == ident[1])).first()
-        ):
+        known = session.exec(select(Job).where(Job.source == ident[0], Job.external_id == ident[1])).first()
+        if ident in seen_ids or known:
+            if known and known.posted_at is None and listing.posted_at:
+                known.posted_at = _utc(listing.posted_at)  # saved before dates were kept
+                session.add(known)
             counts.known += 1
             continue
         seen_ids.add(ident)
@@ -340,6 +341,11 @@ def ingest(session: Session, listings: list[Listing]) -> IngestCounts:
     return counts
 
 
+def _utc(when: datetime | None) -> datetime | None:
+    """SQLite keeps no time zone: store every date as UTC ("-04:00" dates would be off)."""
+    return when.astimezone(UTC) if when and when.tzinfo else when
+
+
 def _new_job(session: Session, listing: Listing, email: str | None) -> Job:
     techs = detect_technologies(listing.text)
     years = listing.years if listing.years is not None else min_years_required(listing.description)
@@ -347,6 +353,7 @@ def _new_job(session: Session, listing: Listing, email: str | None) -> Job:
         source=listing.source,
         external_id=str(listing.external_id),
         apply_url=listing.url,
+        posted_at=_utc(listing.posted_at),
         role=listing.title[:200],
         company=listing.company[:200],
         company_key=company_key(listing.company),

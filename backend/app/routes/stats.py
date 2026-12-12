@@ -1,11 +1,14 @@
 """Numbers for the dashboard cards."""
 
+from datetime import UTC, datetime, timedelta
+
 from fastapi import APIRouter, Depends
 from sqlmodel import Session, func, select
 
 from app import db, llm, mailer, sources
 from app.models import Application, Job, JobStatus
 from app.routes.applications import follow_up_filter
+from app.routes.jobs import job_date
 from app.schemas import StatsOut, UsageOut
 
 router = APIRouter(tags=["stats"])
@@ -22,6 +25,7 @@ def stats(session: Session = Depends(db.get_session)) -> StatsOut:
     sent_today = mailer.sent_today(session)
     return StatsOut(
         found_today_by_source=found_today_by_source(session),
+        apply_manually_recent=apply_manually_recent(session),
         jobs_by_status=by_status,
         total_jobs=sum(by_status.values()),
         sent_today=sent_today,
@@ -30,6 +34,19 @@ def stats(session: Session = Depends(db.get_session)) -> StatsOut:
         followups_due=followups,
         dry_run=mailer.settings.DRY_RUN,
     )
+
+
+RECENT_DAYS = 14  # the Apply manually list hides older jobs by default
+
+
+def apply_manually_recent(session: Session) -> int:
+    """Website jobs to apply to, posted (or found) in the last 14 days."""
+    since = datetime.now(UTC) - timedelta(days=RECENT_DAYS)
+    return session.exec(
+        select(func.count())
+        .select_from(Job)
+        .where(Job.status == JobStatus.apply_manually, job_date() >= since)
+    ).one()
 
 
 def found_today_by_source(session: Session) -> dict[str, int]:

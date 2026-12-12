@@ -1,5 +1,7 @@
 """Job routes: list, read, add by hand, update."""
 
+from datetime import UTC, datetime, timedelta
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, func, select
@@ -29,6 +31,11 @@ def email_conflict(email: str) -> HTTPException:
     return HTTPException(status.HTTP_409_CONFLICT, detail=f"A job with email {email} already exists")
 
 
+def job_date():  # noqa: ANN201  (an SQL expression)
+    """When the job was posted, or when we found it if the website gave no date."""
+    return func.coalesce(Job.posted_at, Job.created_at)
+
+
 # ---------- routes ----------
 
 
@@ -37,18 +44,27 @@ def list_jobs(
     status_: JobStatus | None = Query(default=None, alias="status"),
     page: int = Query(default=1, ge=1),
     limit: int = Query(default=20, ge=1, le=100),
+    days: int | None = Query(default=None, ge=1, le=365),
     session: Session = Depends(get_session),
 ) -> JobList:
-    """One page of jobs, newest first, optionally of one status."""
+    """One page of jobs, newest first, optionally of one status.
+    days: only jobs posted (or, when the posted date is unknown, found) in the last N days.
+    Older jobs are only hidden, never deleted."""
     query = select(Job)
     count_query = select(func.count()).select_from(Job)
     if status_ is not None:
         query = query.where(Job.status == status_)
         count_query = count_query.where(Job.status == status_)
+    if days is not None:
+        recent = job_date() >= datetime.now(UTC) - timedelta(days=days)
+        query = query.where(recent)
+        count_query = count_query.where(recent)
 
     total = session.exec(count_query).one()
+    # website jobs: newest POSTED first; everything else keeps the found-date order
+    newest = job_date() if status_ == JobStatus.apply_manually else Job.created_at
     items = session.exec(
-        query.order_by(Job.created_at.desc(), Job.id.desc()).offset((page - 1) * limit).limit(limit)
+        query.order_by(newest.desc(), Job.id.desc()).offset((page - 1) * limit).limit(limit)
     ).all()
     return JobList(items=items, total=total, page=page, limit=limit)
 

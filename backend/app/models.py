@@ -65,6 +65,7 @@ class Job(SQLModel, table=True):
     source: str | None = Field(default=None, index=True)
     external_id: str | None = None  # the website's own id for the job
     apply_url: str | None = None  # the ORIGINAL link to apply (never re-published)
+    posted_at: datetime | None = Field(default=None, index=True)  # when the website posted it
     # "same company + similar title" across all sources: normalised company, for the lookup
     company_key: str | None = Field(default=None, index=True)
     author_name: str | None = None

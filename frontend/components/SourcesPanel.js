@@ -28,8 +28,8 @@ export default function SourcesPanel({ today, lastRuns, applyManually }) {
     <div className="space-y-3 rounded-lg border border-gray-200 bg-white p-4 shadow-sm">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="font-semibold">Jobs found today, by source</h2>
-        <Link href="/jobs?status=apply_manually" className="text-sm text-indigo-700">
-          {applyManually || 0} to apply on the website →
+        <Link href="/apply" className="text-sm text-indigo-700">
+          {applyManually || 0} to apply on the website (last 14 days) →
         </Link>
       </div>
       {todayRows.length === 0 ? (

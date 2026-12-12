@@ -162,7 +162,7 @@ export default function Dashboard() {
         <SourcesPanel
           today={stats.found_today_by_source}
           lastRuns={sourceRuns}
-          applyManually={counts.apply_manually}
+          applyManually={stats.apply_manually_recent}
         />
       )}
 
