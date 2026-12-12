@@ -152,3 +152,42 @@ def test_run_reads_each_email_once_and_never_changes_gmail(inbox, session):
 def test_no_gmail_settings_is_an_error_not_a_crash(monkeypatch, engine):
     monkeypatch.setattr(alerts.settings, "GMAIL_APP_PASSWORD", "")
     assert "error" in sources.run_group("alerts")["job_alerts"]
+
+
+# The real alerts (checked 2026-12-12) use tracking links: Naukri puts a whole card inside one
+# tr.naukri.com link; Wellfound writes the card as text, then a "Learn More" link.
+NAUKRI_TRACKING_HTML = """<html><body>
+<a href="https://tr.naukri.com?data=abc"><img src="logo.png"></a>
+<a href="https://tr.naukri.com?data=card1"><table><tr><td><div>Mern Stack Developer</div>
+<div>Acme Solutions</div><div>3.4</div><div>Pune, Bengaluru</div><div>33,333-75,000 /month</div>
+<div>WhatsApp HR</div></td></tr></table></a>
+<a href="https://tr.naukri.com?data=unsub">Unsubscribe</a>
+</body></html>"""
+
+WELLFOUND_HTML = """<html><body>
+<p>Front-end Engineer</p><p>Taskco / 11-50 Employees</p>
+<p>$120–180k | Remote only, Everywhere | years of exp | Full-time</p><p>Actively Hiring</p>
+<a href="https://links.wellfound.com/s/c/one">Learn More</a>
+<p>Mobile App Developer (React Native &amp; Node.js)</p><p>Botco / 1-10 Employees</p>
+<p>| Remote only, India | 2 years of exp | Full-time</p>
+<a href="https://links.wellfound.com/s/c/two">Learn More</a>
+</body></html>"""
+
+
+def test_naukri_card_inside_one_tracking_link():
+    msg = alert_email("Naukri <naukrialerts@naukri.com>", NAUKRI_TRACKING_HTML, "<n@x>")
+    cards = alerts.parse_alert(alerts.sender_of(msg["From"]), msg)
+    assert [(c.title, c.company, c.location) for c in cards] == [
+        ("Mern Stack Developer", "Acme Solutions", "Pune, Bengaluru")
+    ]
+    assert cards[0].url == "https://tr.naukri.com?data=card1"
+
+
+def test_wellfound_text_cards():
+    msg = alert_email("Wellfound <team@hi.wellfound.com>", WELLFOUND_HTML, "<w@x>")
+    cards = alerts.parse_alert(alerts.sender_of(msg["From"]), msg)
+    assert [(c.title, c.company, c.location, c.years) for c in cards] == [
+        ("Front-end Engineer", "Taskco", "Remote - Everywhere", None),
+        ("Mobile App Developer (React Native & Node.js)", "Botco", "Remote - India", 2),
+    ]
+    assert cards[1].url == "https://links.wellfound.com/s/c/two" and cards[1].remote

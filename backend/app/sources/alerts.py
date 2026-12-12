@@ -49,7 +49,10 @@ SENDERS = (
     AlertSender(
         "naukri",
         ("naukri.com",),
-        _link(r"https?://(?:www\.)?naukri\.com/job-listings-[\w-]*?(?P<id>\d{6,})"),
+        # job page links, or the tracking links real alerts use (tr.naukri.com) around a whole card
+        _link(
+            r"https?://(?:www\.)?naukri\.com/job-listings-[\w-]*?(?P<id>\d{6,})|https?://tr\.naukri\.com[/?]\S+"
+        ),
     ),
     AlertSender(
         "linkedin",
@@ -64,7 +67,10 @@ SENDERS = (
     AlertSender(
         "wellfound",
         ("wellfound.com", "angel.co"),
-        _link(r"https?://(?:www\.)?(?:wellfound\.com|angel\.co)/(?:company/[\w-]+/)?jobs/(?P<id>\d+)"),
+        _link(
+            r"https?://(?:www\.)?(?:wellfound\.com|angel\.co)/(?:company/[\w-]+/)?jobs/(?P<id>\d+)"
+            r"|https?://links\.wellfound\.com/\S+"
+        ),
     ),
     AlertSender(
         "cutshort",
@@ -98,21 +104,28 @@ class _Cards(HTMLParser):
             self._href = dict(attrs).get("href") or ""
             self._link_text = []
         elif tag in self.BLOCKS:
-            self._flush()
+            if self._href is not None:
+                self._link_text.append("\n")  # a card inside one link: keep its lines apart
+            else:
+                self._flush()
 
     def handle_endtag(self, tag: str) -> None:
         if tag in ("style", "script", "head"):
             self._skip = max(0, self._skip - 1)
         elif tag == "a" and self._href is not None:
-            self.items.append(("link", self._href, " ".join(" ".join(self._link_text).split())))
+            lines = (" ".join(line.split()) for line in "".join(self._link_text).split("\n"))
+            self.items.append(("link", self._href, "\n".join(line for line in lines if line)))
             self._href = None
         elif tag in self.BLOCKS:
-            self._flush()
+            if self._href is not None:
+                self._link_text.append("\n")
+            else:
+                self._flush()
 
     def handle_data(self, data: str) -> None:
         if self._skip:
             return
-        (self._link_text if self._href is not None else self._text).append(data)
+        (self._link_text if self._href is not None else self._text).append(data.replace("\n", " "))
 
     def _flush(self) -> None:
         line = " ".join(" ".join(self._text).split())
@@ -205,7 +218,8 @@ def _card(sender: AlertSender, match: re.Match, title: str, lines: list[str]) ->
             rest.append(part)
     if not company:
         return None
-    job_id = match.groupdict().get("id") or hashlib.sha1(match.group(0).encode()).hexdigest()[:16]
+    # tracking links change in every email: then the job is known by its title + company
+    job_id = match.groupdict().get("id") or _card_id(title, company)
     url = match.group(0)
     if sender.name == "linkedin":
         url = f"https://www.linkedin.com/jobs/view/{job_id}/"
@@ -222,24 +236,74 @@ def _card(sender: AlertSender, match: re.Match, title: str, lines: list[str]) ->
     )
 
 
+def _card_id(title: str, company: str) -> str:
+    return hashlib.sha1(f"{title.lower()}|{company.lower()}".encode()).hexdigest()[:16]
+
+
+# Wellfound alerts: "Front-end Engineer" / "Taskade / 11-50 Employees" /
+# "$120–180k | Remote only, Everywhere | 2 years of exp | Full-time" ... then a "Learn More" link.
+WELLFOUND_COMPANY_RE = re.compile(r"^(?P<company>.+?)\s*/\s*[\d,+\-– ]+\s*Employees\b", re.IGNORECASE)
+YEARS_OF_EXP_RE = re.compile(r"(\d{1,2})\+?\s*years? of exp", re.IGNORECASE)
+WELLFOUND_LOCATION_RE = re.compile(r"remote|onsite|hybrid|in office", re.IGNORECASE)
+
+
+def _wellfound_text_cards(sender: AlertSender, items: list[tuple]) -> list[Listing]:
+    cards = []
+    for i in range(1, len(items) - 1):
+        if items[i][0] != "text" or items[i - 1][0] != "text":
+            continue
+        company = WELLFOUND_COMPANY_RE.match(items[i][1])
+        title = normalize_text(items[i - 1][1]).strip()
+        if not company or not title or len(title) > MAX_TITLE_CHARS:
+            continue
+        details = items[i + 1][1] if items[i + 1][0] == "text" else ""
+        parts = [p.strip() for p in details.split("|")]
+        location = next((p for p in parts if WELLFOUND_LOCATION_RE.search(p)), "")
+        years = YEARS_OF_EXP_RE.search(details)
+        url = next((it[1] for it in items[i + 1 :] if it[0] == "link" and sender.job_link.search(it[1])), "")
+        name = company.group("company").strip()
+        cards.append(
+            Listing(
+                source=f"alert:{sender.name}",
+                external_id=_card_id(title, name),
+                title=title,
+                company=name,
+                url=url,
+                location=location.replace("Remote only,", "Remote -").strip(),
+                description=details,
+                remote="remote" in location.lower(),
+                years=int(years.group(1)) if years else None,
+            )
+        )
+    return cards
+
+
 def parse_alert(sender: AlertSender, msg: EmailMessage) -> list[Listing]:
     """Every job card in one alert email (each job once)."""
     items = _items(msg)
     listings: dict[str, Listing] = {}
+    if sender.name == "wellfound":
+        for card in _wellfound_text_cards(sender, items):
+            listings.setdefault(card.external_id, card)
     for i, item in enumerate(items):
         if item[0] != "link":
             continue
         match = sender.job_link.search(item[1])
-        title = normalize_text(item[2]).strip()
+        link_lines = [normalize_text(x).strip() for x in item[2].split("\n") if x.strip()]
+        title = link_lines[0] if link_lines else ""
         if not match or not title or GENERIC_LINK_TEXT_RE.match(title) or len(title) > MAX_TITLE_CHARS:
             continue
-        lines: list[str] = []
-        for following in items[i + 1 : i + 1 + CARD_LINES]:
-            if following[0] == "link" and sender.job_link.search(following[1]):
-                break  # the next job card
-            text = following[1] if following[0] == "text" else following[2]
-            if text:
-                lines.append(normalize_text(text))
+        tracking = not match.groupdict().get("id")
+        if tracking and len(link_lines) < 2:
+            continue  # a tracking link with one line is "Get app" / "Unsubscribe", not a job card
+        lines = link_lines[1:]
+        if not tracking:
+            for following in items[i + 1 : i + 1 + CARD_LINES]:
+                if following[0] == "link" and sender.job_link.search(following[1]):
+                    break  # the next job card
+                text = following[1] if following[0] == "text" else following[2]
+                if text:
+                    lines.append(normalize_text(text))
         listing = _card(sender, match, title, lines)
         if listing and listing.external_id not in listings:
             listings[listing.external_id] = listing
