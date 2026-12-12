@@ -10,7 +10,7 @@ import urllib.error
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect
-from sqlmodel import Session, create_engine, select
+from sqlmodel import Session, SQLModel, create_engine, select
 
 from app import db, notify, timing
 from app.models import AutomationRun, Job
@@ -203,3 +203,30 @@ def test_startup_creates_tables_and_marks_runs_left_running(engine, session):
     run = session.exec(select(AutomationRun)).one()
     session.refresh(run)
     assert run.error == "interrupted by restart" and run.ok is False
+
+
+def test_a_failed_job_table_rebuild_is_rolled_back_and_keeps_the_old_table(file_db):
+    raw = sqlite3.connect(file_db)
+    raw.execute(OLD_JOB_TABLE)
+    raw.execute(
+        "INSERT INTO job (id, email, email_domain, status, created_at) "
+        "VALUES (7, 'hr@acme.com', 'acme.com', 'sent', '2026-12-01 10:00:00')"
+    )
+    raw.commit()
+    raw.close()
+    SQLModel.metadata.create_all(db.engine)  # the other tables, as at startup
+    raw = sqlite3.connect(file_db)  # foreign keys are off in a plain connection
+    raw.execute("INSERT INTO emaildraft (job_id, version, subject, body, created_at) "
+                "VALUES (99, 1, 's', 'b', '2026-12-01 10:00:00')")  # fmt: skip
+    raw.commit()
+    raw.close()
+
+    with pytest.raises(RuntimeError, match="broke 1 references"):
+        db.make_job_email_optional()
+
+    columns = {c["name"]: c for c in inspect(db.engine).get_columns("job")}
+    assert not columns["email"]["nullable"]  # still the old table
+    assert not inspect(db.engine).has_table("job_new")
+    with db.engine.connect() as conn:
+        assert conn.exec_driver_sql("SELECT id, email FROM job").all() == [(7, "hr@acme.com")]
+        assert conn.exec_driver_sql("PRAGMA foreign_keys").scalar() == 1  # switched back on

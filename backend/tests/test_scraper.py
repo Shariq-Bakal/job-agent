@@ -676,3 +676,43 @@ def test_the_9_linkedin_searches_and_the_cap():
     ]  # fmt: skip
     many = Settings(SCRAPE_SEARCHES=",".join(f"s{i}" for i in range(15)))
     assert len(many.searches) == 10  # never more than 10, even if .env lists more
+
+
+# ---------- --check-login (opens the feed, scrapes nothing) ----------
+
+
+@pytest.mark.parametrize(
+    ("url", "logged_in"),
+    [
+        ("https://www.linkedin.com/feed/", True),
+        ("https://www.linkedin.com/login?session_redirect=feed", False),
+        ("https://www.linkedin.com/", False),  # the guest homepage
+    ],
+)
+def test_check_login_reports_and_always_closes_the_browser(monkeypatch, url, logged_in):
+    page = fake_page([], url=url)
+    context = mock_playwright(monkeypatch, page)
+    assert scraper.check_login(sleep=lambda s: None) is logged_in
+    page.goto.assert_called_once()
+    assert scraper.EXTRACT_JS.strip() not in str(page.wait_for_function.call_args_list)  # no scraping
+    context.close.assert_called_once()
+
+
+@pytest.mark.parametrize(("logged_in", "code"), [(True, 0), (False, 1)])
+def test_check_login_command_exit_code(monkeypatch, logged_in, code):
+    monkeypatch.setattr(scraper, "check_login", lambda: logged_in)
+    monkeypatch.setattr("sys.argv", ["scraper", "--check-login"])
+    with pytest.raises(SystemExit) as exit_info:
+        scraper.main()
+    assert exit_info.value.code == code
+
+
+def test_a_browser_error_is_a_friendly_message_not_a_traceback(monkeypatch):
+    def broken():
+        raise PlaywrightError("Executable doesn't exist at /ms-playwright/chromium")
+
+    monkeypatch.setattr(scraper, "check_login", broken)
+    monkeypatch.setattr("sys.argv", ["scraper", "--check-login"])
+    with pytest.raises(SystemExit) as exit_info:
+        scraper.main()
+    assert str(exit_info.value.code).startswith("Error: ")

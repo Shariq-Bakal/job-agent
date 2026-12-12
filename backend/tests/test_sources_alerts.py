@@ -191,3 +191,32 @@ def test_wellfound_text_cards():
         ("Mobile App Developer (React Native & Node.js)", "Botco", "Remote - India", 2),
     ]
     assert cards[1].url == "https://links.wellfound.com/s/c/two" and cards[1].remote
+
+
+def test_plain_text_alert_email():
+    msg = EmailMessage()
+    msg["From"], msg["Subject"], msg["Message-ID"] = "Naukri <jobalert@naukri.com>", "Jobs", "<p-1@x>"
+    msg.set_content(
+        "Node.js Developer\n"
+        "https://www.naukri.com/job-listings-node-js-developer-zeta-hyderabad-2-to-4-years-101224500123\n"
+        "Zeta Software\n2-4 Yrs\nHyderabad\n"
+    )
+    items = alerts._items(msg)
+    assert items[0] == (
+        "link",
+        "https://www.naukri.com/job-listings-node-js-developer-zeta-hyderabad-2-to-4-years-101224500123",
+        "Node.js Developer",
+    )
+    assert ("text", "Zeta Software") in items
+
+
+def test_an_alert_with_an_unknown_charset_is_skipped_not_a_crash():
+    raw = (
+        b"From: Naukri <jobalert@naukri.com>\r\nSubject: Jobs\r\nMessage-ID: <c-1@x>\r\n"
+        b"Content-Type: text/html; charset=x-made-up-charset\r\n\r\n<a href='https://x'>Job</a>\r\n"
+    )
+    from email import policy
+    from email.parser import BytesParser
+
+    msg = BytesParser(policy=policy.default).parsebytes(raw)
+    assert alerts._items(msg) == []

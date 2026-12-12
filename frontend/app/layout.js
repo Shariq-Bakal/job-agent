@@ -19,7 +19,7 @@ export default function RootLayout({ children }) {
     <html lang="en">
       <body className="min-h-screen bg-gray-100 text-gray-900">
         <nav className="border-b bg-white">
-          <div className="mx-auto flex max-w-7xl items-center gap-6 px-4 py-3">
+          <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3">
             <span className="font-bold">Job Agent</span>
             {LINKS.map((link) => (
               <Link key={link.href} href={link.href} className="text-sm text-gray-600 hover:text-blue-600">
