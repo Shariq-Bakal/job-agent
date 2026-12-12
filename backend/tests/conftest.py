@@ -97,3 +97,20 @@ def fake_dns(monkeypatch):
     monkeypatch.setattr(dns.resolver, "resolve", resolve)
     monkeypatch.setattr(mailer, "_mx_cache", {})
     return answers
+
+
+@pytest.fixture(autouse=True)
+def no_internet(monkeypatch):
+    """Every test: a real internet connection (LinkedIn, Groq, Gmail, a job website) fails
+    the test at once. Only this machine (localhost) may be reached."""
+    import socket
+
+    real_connect = socket.socket.connect
+
+    def connect(sock, address):
+        host = address[0] if isinstance(address, tuple) else address
+        if isinstance(host, str) and (host in ("localhost", "::1") or host.startswith(("127.", "/"))):
+            return real_connect(sock, address)
+        pytest.fail(f"a test tried to reach the internet: {address}")
+
+    monkeypatch.setattr(socket.socket, "connect", connect)
