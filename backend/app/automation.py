@@ -462,7 +462,13 @@ def run_cycle(
             settings.DRY_RUN,
             settings.AUTO_SEND,
         )
-        results = {name: _run_step(run_id, name, step, deps) for name, step in steps}
+        results: dict[str, StepResult] = {}
+        try:
+            for name, step in steps:
+                results[name] = _run_step(run_id, name, step, deps)
+        except BaseException as exc:  # shutdown in the middle of a step: still record the run
+            _finish_run(run_id, results, [f"stopped: {type(exc).__name__}"])
+            raise
         errors = [f"{name}: {result['error']}" for name, result in results.items() if "error" in result]
         _finish_run(run_id, results, errors)
         log.info("Cycle %s finished ok=%s", run_id, not errors)
@@ -494,6 +500,25 @@ def _finish_run(run_id: int, results: dict[str, StepResult], errors: list[str]) 
         run.error = " | ".join(errors)[:MAX_RUN_ERROR_CHARS] or None
         session.add(run)
         session.commit()
+
+
+INTERRUPTED_ERROR = "interrupted by restart"
+
+
+def mark_interrupted_runs() -> int:
+    """At startup no run can be going yet: any run without a finish time was cut off when the
+    app stopped. Mark it failed so the Dashboard doesn't show it as running forever."""
+    with db.new_session() as session:
+        runs = session.exec(select(AutomationRun).where(AutomationRun.finished_at.is_(None))).all()
+        for run in runs:
+            run.finished_at = datetime.now(UTC)
+            run.ok = False
+            run.error = INTERRUPTED_ERROR
+            session.add(run)
+        session.commit()
+    if runs:
+        log.warning("Marked %d unfinished run(s) as %r", len(runs), INTERRUPTED_ERROR)
+    return len(runs)
 
 
 # ---------- daily summary ----------

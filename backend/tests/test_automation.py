@@ -564,3 +564,31 @@ def test_unusual_traffic_pauses_linkedin_for_48_hours_and_warns(world, session, 
     )
     assert automation.linkedin_block_reason(session) is None
     assert automation.get_state(session, automation.SCRAPE_PAUSED) is None
+
+
+def test_unfinished_runs_are_marked_interrupted_at_startup(session):
+    from app.models import AutomationRun
+
+    stuck = AutomationRun(trigger="manual")
+    done = AutomationRun(trigger="schedule", finished_at=datetime.now(UTC), ok=True)
+    session.add(stuck)
+    session.add(done)
+    session.commit()
+    assert automation.mark_interrupted_runs() == 1
+    session.refresh(stuck)
+    session.refresh(done)
+    assert (stuck.ok, stuck.error) == (False, "interrupted by restart") and stuck.finished_at
+    assert done.ok is True and done.error is None
+    assert automation.mark_interrupted_runs() == 0
+
+
+def test_a_run_stopped_mid_step_is_still_finished(session):
+    from app.models import AutomationRun
+
+    def stop(deps):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        automation.run_cycle("manual", steps=[("draft", stop)])
+    run = session.exec(select(AutomationRun)).one()
+    assert run.finished_at is not None and run.ok is False and "KeyboardInterrupt" in run.error

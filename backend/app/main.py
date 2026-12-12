@@ -24,6 +24,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     create_db_and_tables()
+    automation.mark_interrupted_runs()  # before the scheduler can start a new one
     if settings.RUN_SCHEDULER:
         automation.start_scheduler()  # runs only while the switch on the Dashboard is ON
     yield
