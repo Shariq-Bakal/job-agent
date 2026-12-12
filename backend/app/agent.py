@@ -1005,6 +1005,8 @@ def _run_pipeline(session: Session, job_id: int) -> PipelineResult:
         raise PipelineError(f"Job {job_id} not found")
     if job.status in BLOCKED_STATUSES:
         raise PipelineError(f"Job {job_id} is already {job.status.value}; not drafting again")
+    if not job.email:
+        raise PipelineError(f"Job {job_id} has no email address; apply on the website instead")
     if emailed_by_old_script(session, job.email):
         raise PipelineError(f"{job.email} was already emailed by the old script; not drafting")
     full_profile = load_profile()  # fail early, before spending LLM calls

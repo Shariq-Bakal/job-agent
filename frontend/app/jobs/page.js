@@ -11,6 +11,7 @@ const TABS = [
   "drafted",
   "needs_review",
   "approved",
+  "apply_manually",
   "sent",
   "replied",
   "interview",

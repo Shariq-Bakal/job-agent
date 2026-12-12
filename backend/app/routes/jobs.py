@@ -90,6 +90,7 @@ def create_job(data: JobCreate, session: Session = Depends(get_session)) -> Job:
         company=data.company,
         raw_post_id=raw_post_id,
         tags=tags_text(data.post_text or ""),
+        source="manual",
     )
     if emailed_by_old_script(session, email):
         job.status, job.reject_reason = JobStatus.rejected, OLD_SCRIPT_REASON

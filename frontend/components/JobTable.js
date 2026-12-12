@@ -12,11 +12,13 @@ export default function JobTable({ jobs }) {
       <table className="w-full text-left text-sm">
         <thead className="bg-gray-50 text-gray-600">
           <tr>
-            {["Email", "Role", "Company", "Tech", "Years", "Tags", "Status", "Reject reason"].map((h) => (
-              <th key={h} className="px-3 py-2 font-medium">
-                {h}
-              </th>
-            ))}
+            {["Email / source", "Role", "Company", "Tech", "Years", "Tags", "Status", "Reject reason"].map(
+              (h) => (
+                <th key={h} className="px-3 py-2 font-medium">
+                  {h}
+                </th>
+              ),
+            )}
           </tr>
         </thead>
         <tbody>
@@ -26,7 +28,7 @@ export default function JobTable({ jobs }) {
               onClick={() => router.push(`/jobs/${job.id}`)}
               className="cursor-pointer border-t hover:bg-blue-50"
             >
-              <td className="px-3 py-2 font-mono text-xs">{job.email}</td>
+              <td className="px-3 py-2 font-mono text-xs">{job.email || job.source || "–"}</td>
               <td className="px-3 py-2">{job.role || "–"}</td>
               <td className="px-3 py-2">{job.company || "–"}</td>
               <td className="px-3 py-2 text-xs">{job.technology || "–"}</td>

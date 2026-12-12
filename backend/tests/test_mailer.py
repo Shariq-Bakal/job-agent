@@ -456,3 +456,10 @@ def test_dns_timeout_skips_but_keeps_the_job_approved(session, cfg, engine, fake
     assert status.sent == 0 and "MX lookup for slow.example failed" in status.skipped[0]["reason"]
     session.refresh(job)
     assert job.status == JobStatus.approved  # tried again next run
+
+
+def test_job_without_email_is_never_sent(session):
+    job = Job(company="Acme", source="lever", status=JobStatus.approved)
+    session.add(job)
+    session.commit()
+    assert mailer.skip_reason(session, job) == "no email address (apply on the website)"

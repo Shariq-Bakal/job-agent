@@ -246,6 +246,8 @@ def has_mx(domain: str) -> bool:
 
 def skip_reason(session: Session, job: Job) -> str | None:
     """Why this job can't be sent right now, or None if it can."""
+    if not job.email:
+        return "no email address (apply on the website)"
     if emailed_by_old_script(session, job.email):
         return "already emailed by the old script"
     if already_emailed(session, job.email):

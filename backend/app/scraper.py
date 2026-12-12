@@ -345,7 +345,7 @@ def _save_job(session: Session, raw: RawPost, result: FilterResult, jobs_by_emai
             return "jobs_created"
         return "duplicates"
 
-    job = Job(email=result.email, email_domain=result.email.split("@", 1)[1])
+    job = Job(email=result.email, email_domain=result.email.split("@", 1)[1], source="linkedin")
     _fill_job(job, raw, result)
     session.add(job)
     jobs_by_email[job.email] = job  # the same email twice in one batch -> one job

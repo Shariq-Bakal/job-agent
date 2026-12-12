@@ -22,6 +22,7 @@ class JobStatus(StrEnum):
     replied = "replied"
     interview = "interview"
     bounced = "bounced"
+    apply_manually = "apply_manually"  # found on a website, no recruiter email: apply via the link
 
 
 class ApplicationStatus(StrEnum):
@@ -48,12 +49,24 @@ class RawPost(SQLModel, table=True):
 class Job(SQLModel, table=True):
     # Performance (Part F): "WHERE status=? ORDER BY created_at DESC" reads this
     # index in order and stops after 20 rows, instead of sorting every match.
-    __table_args__ = (Index("ix_job_status_created_at", "status", "created_at"),)
+    __table_args__ = (
+        Index("ix_job_status_created_at", "status", "created_at"),
+        # one row per job of a website (greenhouse/razorpay/12345): the daily check skips known ones
+        Index("ix_job_source_external_id", "source", "external_id", unique=True),
+    )
 
     id: int | None = Field(default=None, primary_key=True)
     raw_post_id: int | None = Field(default=None, foreign_key="rawpost.id")
-    email: str = Field(unique=True, index=True)  # always stored lowercase
-    email_domain: str = Field(index=True)
+    # Always lowercase. None for a website job without a recruiter email (status apply_manually).
+    email: str | None = Field(default=None, unique=True, index=True)
+    email_domain: str | None = Field(default=None, index=True)
+    # Where it was found: linkedin, manual, greenhouse, lever, ashby, himalayas, remoteok, remotive,
+    # jobicy, weworkremotely, alert:naukri, alert:linkedin ... (None = an old LinkedIn job)
+    source: str | None = Field(default=None, index=True)
+    external_id: str | None = None  # the website's own id for the job
+    apply_url: str | None = None  # the ORIGINAL link to apply (never re-published)
+    # "same company + similar title" across all sources: normalised company, for the lookup
+    company_key: str | None = Field(default=None, index=True)
     author_name: str | None = None
     role: str | None = None
     company: str | None = None

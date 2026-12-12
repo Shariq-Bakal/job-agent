@@ -10,6 +10,7 @@ const COLORS = {
   replied: "bg-cyan-100 text-cyan-800",
   interview: "bg-orange-200 text-orange-900",
   bounced: "bg-red-100 text-red-800",
+  apply_manually: "bg-indigo-100 text-indigo-800",
 };
 
 export default function StatusBadge({ status }) {

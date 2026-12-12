@@ -82,8 +82,24 @@ export default function JobDetail({ id }) {
         <span className="text-gray-500">{job.company || ""}</span>
         <StatusBadge status={job.status} />
         <JobTags tags={job.tags} />
-        <span className="font-mono text-sm">{job.email}</span>
+        {job.email && <span className="font-mono text-sm">{job.email}</span>}
+        {job.source && <span className="text-xs text-gray-500">from {job.source}</span>}
       </div>
+      {job.apply_url && (
+        <p className="text-sm">
+          <a
+            href={job.apply_url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-block rounded bg-indigo-600 px-3 py-1.5 font-medium text-white hover:bg-indigo-700"
+          >
+            Open the job and apply ↗
+          </a>
+          {job.status === "apply_manually" && (
+            <span className="ml-2 text-gray-600">No recruiter email in this post: apply on the website.</span>
+          )}
+        </p>
+      )}
       {job.reject_reason && (
         <p className="text-sm text-gray-600">
           {job.status === "needs_review" ? "Not auto-sent because" : "Reject reason"}: {job.reject_reason}

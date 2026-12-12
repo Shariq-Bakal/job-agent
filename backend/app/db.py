@@ -48,6 +48,7 @@ def create_db_and_tables() -> None:
     if engine.url.get_backend_name() == "sqlite" and engine.url.database not in (None, "", ":memory:"):
         Path(engine.url.database).parent.mkdir(parents=True, exist_ok=True)
     SQLModel.metadata.create_all(engine)
+    make_job_email_optional()
     add_missing_columns()
     create_missing_indexes()
     drop_old_indexes()
@@ -69,6 +70,55 @@ def add_missing_columns() -> None:
                 if col.name not in existing:
                     col_type = col.type.compile(dialect=engine.dialect)
                     conn.execute(text(f'ALTER TABLE "{table.name}" ADD COLUMN "{col.name}" {col_type}'))
+
+
+def make_job_email_optional() -> None:
+    """One-time change: job.email / job.email_domain may be NULL (website jobs without a
+    recruiter email). SQLite can't change a column, so the table is rebuilt the way SQLite
+    documents it: new table, copy every row, drop the old one, rename. Ids stay the same, so
+    drafts and applications still point to the right job. Does nothing once done."""
+    if engine.url.get_backend_name() != "sqlite":
+        return
+    inspector = inspect(engine)
+    if not inspector.has_table("job"):
+        return
+    columns = {c["name"]: c for c in inspector.get_columns("job")}
+    if columns["email"]["nullable"]:
+        return  # already done
+    from sqlalchemy.schema import CreateTable
+
+    from app.models import Job
+
+    create_sql = str(CreateTable(Job.__table__).compile(engine)).replace(
+        "CREATE TABLE job ", "CREATE TABLE job_new ", 1
+    )
+    keep = [c.name for c in Job.__table__.columns if c.name in columns]
+    cols = ", ".join(f'"{c}"' for c in keep)
+    raw = engine.raw_connection()  # plain sqlite3: explicit BEGIN/COMMIT, PRAGMA outside them
+    try:
+        dbapi = raw.driver_connection
+        old_isolation = dbapi.isolation_level
+        dbapi.isolation_level = None  # autocommit mode: we write BEGIN / COMMIT ourselves
+        dbapi.execute("PRAGMA foreign_keys=OFF")
+        try:
+            dbapi.execute("BEGIN")
+            dbapi.execute(create_sql)
+            dbapi.execute(f"INSERT INTO job_new ({cols}) SELECT {cols} FROM job")
+            dbapi.execute("DROP TABLE job")  # its indexes go with it
+            dbapi.execute("ALTER TABLE job_new RENAME TO job")
+            broken = dbapi.execute("PRAGMA foreign_key_check").fetchall()
+            if broken:
+                raise RuntimeError(f"Rebuilding the job table broke {len(broken)} references")
+            dbapi.execute("COMMIT")
+        except Exception:
+            dbapi.execute("ROLLBACK")
+            raise
+        finally:
+            dbapi.execute("PRAGMA foreign_keys=ON")
+            dbapi.isolation_level = old_isolation
+    finally:
+        raw.close()
+    # the indexes are made again by create_missing_indexes()
 
 
 def create_missing_indexes() -> None:

@@ -235,6 +235,14 @@ def test_sent_job_is_never_redrafted(setup, session):
         agent.run_pipeline(session, job.id)
 
 
+def test_job_without_email_is_never_drafted(session):
+    job = Job(company="Acme", role="React Developer", source="greenhouse", status=JobStatus.apply_manually)
+    session.add(job)
+    session.commit()
+    with pytest.raises(agent.PipelineError, match="no email address"):
+        agent.run_pipeline(session, job.id)
+
+
 # ---------- routes ----------
 
 
