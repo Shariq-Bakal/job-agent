@@ -1,0 +1,73 @@
+{
+ "jobs": [
+  {
+   "id": "c6bb032c-6ac8-4b59-915c-d59b6f3a86f8",
+   "title": "AI Native Builder/Architect",
+   "department": "Engineering",
+   "team": "Engineering",
+   "employmentType": "FullTime",
+   "location": "India",
+   "secondaryLocations": [],
+   "publishedAt": "2026-10-26T09:57:21.274+00:00",
+   "isListed": true,
+   "isRemote": true,
+   "workplaceType": "Remote",
+   "address": {
+    "postalAddress": {
+     "addressCountry": "India"
+    }
+   },
+   "jobUrl": "https://jobs.ashbyhq.com/atlan/c6bb032c-6ac8-4b59-915c-d59b6f3a86f8",
+   "applyUrl": "https://jobs.ashbyhq.com/atlan/c6bb032c-6ac8-4b59-915c-d59b6f3a86f8/application",
+   "descriptionHtml": "<h2><strong>Who We Are</strong></h2><p style=\"min-height:1.5em\">Atlan is building the context layer for enterprise AI. Enterprises are pouring money into AI and most of it dies in production because the AI does not understand the business context around the data. That is the problem Atlan solves.<br /><br />Gartner has named context the defining issue in enterprise AI, and calls context graphs the essential infrastructure for AI agents, naming Atlan one of three vendors already building it. We a",
+   "descriptionPlain": "WHO WE ARE\n\nAtlan is building the context layer for enterprise AI. Enterprises are pouring money into AI and most of it dies in production because the AI does not understand the business context around the data. That is the problem Atlan solves.\n\nGartner has named context the defining issue in enterprise AI, and calls context graphs the essential infrastructure for AI agents, naming Atlan one of three vendors already building it. We are also the only vendor named a Leader across all four major G"
+  },
+  {
+   "id": "b623af11-93ae-437f-bd32-8e9ac97430d4",
+   "title": "Enterprise Account Executive - SF/Bay Area",
+   "department": "Sales",
+   "team": "Account Executives",
+   "employmentType": "FullTime",
+   "location": "San Francisco",
+   "secondaryLocations": [],
+   "publishedAt": "2026-09-07T13:22:52.701+00:00",
+   "isListed": true,
+   "isRemote": true,
+   "workplaceType": "Remote",
+   "address": {
+    "postalAddress": {
+     "addressRegion": "California",
+     "addressCountry": "United States",
+     "addressLocality": "San Francisco"
+    }
+   },
+   "jobUrl": "https://jobs.ashbyhq.com/atlan/b623af11-93ae-437f-bd32-8e9ac97430d4",
+   "applyUrl": "https://jobs.ashbyhq.com/atlan/b623af11-93ae-437f-bd32-8e9ac97430d4/application",
+   "descriptionHtml": "<h2><strong>Who We Are</strong></h2><p style=\"min-height:1.5em\">Atlan is building the context layer for enterprise AI. Enterprises are pouring money into AI and most of it dies in production because the AI does not understand the business context around the data. That is the problem Atlan solves.<br /><br />Gartner has named context the defining issue in enterprise AI, and calls context graphs the essential infrastructure for AI agents, naming Atlan one of three vendors already building it. We a",
+   "descriptionPlain": "WHO WE ARE\n\nAtlan is building the context layer for enterprise AI. Enterprises are pouring money into AI and most of it dies in production because the AI does not understand the business context around the data. That is the problem Atlan solves.\n\nGartner has named context the defining issue in enterprise AI, and calls context graphs the essential infrastructure for AI agents, naming Atlan one of three vendors already building it. We are also the only vendor named a Leader across all four major G"
+  },
+  {
+   "id": "69d60d3b-8466-4abd-809b-0e37abcbf05f",
+   "title": "Senior Sales Engineer",
+   "department": "Sales",
+   "team": "Sales Engineering",
+   "employmentType": "FullTime",
+   "location": "United States",
+   "secondaryLocations": [],
+   "publishedAt": "2026-10-14T12:16:49.463+00:00",
+   "isListed": true,
+   "isRemote": null,
+   "workplaceType": null,
+   "address": {
+    "postalAddress": {
+     "addressCountry": "United States"
+    }
+   },
+   "jobUrl": "https://jobs.ashbyhq.com/atlan/69d60d3b-8466-4abd-809b-0e37abcbf05f",
+   "applyUrl": "https://jobs.ashbyhq.com/atlan/69d60d3b-8466-4abd-809b-0e37abcbf05f/application",
+   "descriptionHtml": "<h2><strong>Who We Are</strong></h2><p style=\"min-height:1.5em\">Atlan is building the context layer for enterprise AI. Enterprises are pouring money into AI and most of it dies in production because the AI does not understand the business context around the data. That is the problem Atlan solves.<br /><br />Gartner has named context the defining issue in enterprise AI, and calls context graphs the essential infrastructure for AI agents, naming Atlan one of three vendors already building it. We a",
+   "descriptionPlain": "WHO WE ARE\n\nAtlan is building the context layer for enterprise AI. Enterprises are pouring money into AI and most of it dies in production because the AI does not understand the business context around the data. That is the problem Atlan solves.\n\nGartner has named context the defining issue in enterprise AI, and calls context graphs the essential infrastructure for AI agents, naming Atlan one of three vendors already building it. We are also the only vendor named a Leader across all four major G"
+  }
+ ],
+ "apiVersion": "1"
+}

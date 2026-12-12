@@ -1,0 +1,127 @@
+# Company career pages checked once a day for developer jobs (Greenhouse, Lever, Ashby).
+# Official public job-board APIs, no login. Edit freely:
+#   name:    shown on the Dashboard and in the Jobs list
+#   board:   the company's board name in the API URL
+#              greenhouse: https://boards-api.greenhouse.io/v1/boards/<board>/jobs
+#              lever:      https://api.lever.co/v0/postings/<board>?mode=json
+#              ashby:      https://api.ashbyhq.com/posting-api/job-board/<board>
+#   country: India  -> a job that only says "Remote" counts as open to India
+# Every board below answered and had jobs in India / Bangalore / Hyderabad / remote-worldwide
+# when it was checked (2026-12-12). A board that disappears later is skipped and logged.
+
+
+greenhouse:
+  - {name: Agoda, board: agoda}
+  - {name: Airbnb, board: airbnb}
+  - {name: Anthropic, board: anthropic}
+  - {name: Asana, board: asana}
+  - {name: Bitwarden, board: bitwarden}
+  - {name: Bolt, board: stackblitz}
+  - {name: Brave, board: brave}
+  - {name: Canonical, board: canonical}
+  - {name: Celonis, board: celonis}
+  - {name: Cleartax, board: clear, country: India}
+  - {name: Cloudflare, board: cloudflare}
+  - {name: CloudSEK, board: cloudsek, country: India}
+  - {name: Cockroach Labs, board: cockroachlabs}
+  - {name: Coinbase, board: coinbase}
+  - {name: Commvault, board: commvault}
+  - {name: Contentstack, board: contentstack, country: India}
+  - {name: Coursera, board: coursera}
+  - {name: Databricks, board: databricks}
+  - {name: Datadog, board: datadog}
+  - {name: DevRev, board: devrev, country: India}
+  - {name: DigitalOcean, board: digitalocean98}
+  - {name: Druva, board: druva, country: India}
+  - {name: Duolingo, board: duolingo}
+  - {name: Elastic, board: elastic}
+  - {name: Figma, board: figma}
+  - {name: Fivetran, board: fivetran}
+  - {name: GitLab, board: gitlab}
+  - {name: Glance, board: glance, country: India}
+  - {name: Glean, board: gleanwork}
+  - {name: Groww, board: groww, country: India}
+  - {name: HackerRank, board: hackerrank}
+  - {name: Harness, board: harnessinc}
+  - {name: Highradius, board: highradius, country: India}
+  - {name: InMobi, board: inmobi, country: India}
+  - {name: LaunchDarkly, board: launchdarkly}
+  - {name: Mixpanel, board: mixpanel}
+  - {name: MongoDB, board: mongodb}
+  - {name: Mozilla, board: mozilla}
+  - {name: Netlify, board: netlify}
+  - {name: New Relic, board: newrelic}
+  - {name: Observe.AI, board: observeai, country: India}
+  - {name: Okta, board: okta}
+  - {name: PubMatic, board: pubmatic, country: India}
+  - {name: Razorpay, board: razorpaysoftwareprivatelimited, country: India}
+  - {name: Remote People, board: remotepeople}
+  - {name: Rubrik, board: rubrik}
+  - {name: Samsara, board: samsara}
+  - {name: Scale AI, board: scaleai}
+  - {name: Sigmoid, board: sigmoid, country: India}
+  - {name: SingleStore, board: singlestore}
+  - {name: Sourcegraph, board: sourcegraph91}
+  - {name: Springboard, board: springboard}
+  - {name: STAGE, board: stage, country: India}
+  - {name: Storyblok, board: storyblok}
+  - {name: Stripe, board: stripe}
+  - {name: Sumo Logic, board: sumologic}
+  - {name: Toast, board: toast}
+  - {name: Together AI, board: togetherai}
+  - {name: Truecaller, board: truecaller}
+  - {name: Turing, board: turing, country: India}
+  - {name: Twilio, board: twilio}
+  - {name: Wikimedia, board: wikimedia}
+  - {name: Yugabyte, board: yugabyte}
+  - {name: Zeta Global, board: zetaglobal}
+  - {name: ZoomInfo, board: zoominfo}
+
+lever:
+  - {name: Acceldata, board: acceldata, country: India}
+  - {name: CRED, board: cred, country: India}
+  - {name: FamPay, board: fampay, country: India}
+  - {name: Fi Money, board: fi, country: India}
+  - {name: Hevo Data, board: hevodata, country: India}
+  - {name: Meesho, board: meesho, country: India}
+  - {name: Metabase, board: metabase}
+  - {name: MindTickle, board: mindtickle, country: India}
+  - {name: Nium, board: nium, country: India}
+  - {name: Outreach, board: outreach}
+  - {name: Paytm, board: paytm, country: India}
+  - {name: Pocket FM, board: pocketfm, country: India}
+  - {name: Toptal, board: toptal}
+  - {name: Zeta, board: zeta, country: India}
+
+ashby:
+  - {name: Airwallex, board: airwallex}
+  - {name: Amplitude, board: amplitude}
+  - {name: Anyscale, board: anyscale}
+  - {name: Atlan, board: atlan, country: India}
+  - {name: Buffer, board: buffer}
+  - {name: Clerk, board: clerk}
+  - {name: ClickHouse, board: clickhouse}
+  - {name: Cohere, board: cohere}
+  - {name: Composio, board: composio, country: India}
+  - {name: ElevenLabs, board: elevenlabs}
+  - {name: Even Healthcare, board: even, country: India}
+  - {name: Gainsight, board: gainsight}
+  - {name: Headout, board: headout, country: India}
+  - {name: Kong, board: kong}
+  - {name: Lightspeed, board: lightspeedhq}
+  - {name: Neon, board: neon}
+  - {name: Notion, board: notion}
+  - {name: OpenAI, board: openai}
+  - {name: Plane, board: plane, country: India}
+  - {name: Railway, board: railway}
+  - {name: Redis, board: redis}
+  - {name: Replit, board: replit}
+  - {name: Sanity, board: sanity}
+  - {name: Sarvam AI, board: sarvam, country: India}
+  - {name: SigNoz, board: signoz, country: India}
+  - {name: Snowflake, board: snowflake}
+  - {name: SpotDraft, board: spotdraft, country: India}
+  - {name: Supabase, board: supabase}
+  - {name: Tekion, board: tekion, country: India}
+  - {name: Temporal, board: temporal}
+  - {name: Zapier, board: zapier}

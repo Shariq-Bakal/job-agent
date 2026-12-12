@@ -1,0 +1,161 @@
+{
+ "jobs": [
+  {
+   "absolute_url": "https://www.druva.com/why-druva/explore/careers/jobs/7727374002/?gh_jid=7727374002",
+   "data_compliance": [
+    {
+     "type": "gdpr",
+     "requires_consent": false,
+     "requires_processing_consent": false,
+     "requires_retention_consent": false,
+     "retention_period": null,
+     "demographic_data_consent_applies": false
+    }
+   ],
+   "internal_job_id": null,
+   "location": {
+    "name": "Santa Clara, CA"
+   },
+   "metadata": null,
+   "id": 7727374002,
+   "updated_at": "2026-09-01T13:15:13-04:00",
+   "requisition_id": null,
+   "title": "Bay Area Sales - Future Opportunities",
+   "company_name": "Druva",
+   "first_published": "2024-11-12T16:00:38-05:00",
+   "language": "en",
+   "application_deadline": null,
+   "content": "&lt;p&gt;&amp;nbsp;&lt;/p&gt;\n&lt;p&gt;&lt;strong&gt;**If you\u2019re interested in joining the Druva family in a future Sales/Account Executive role in the San Francisco Bay Area, please join our talent community. Submit your resume below, and a recruiter will review and reach out when we have an opportunity arise that matches your skillset &amp;amp; interests. This post is not in reference to a currently open position, but rather in anticipation of future business need.**&amp;nbsp;&lt;/strong&gt;&lt;/p&gt;\n&lt;p&gt;&lt;span style=&quot;font-weight: 400;&quot;&gt;Druva enables cyber, data and operational resilience for every organization with the Data Resiliency Cloud, the industry\u2019s first and only at scale SaaS solution. Customers can radically simplify data protection, streamline data govern",
+   "departments": [
+    {
+     "id": 4049384002,
+     "name": "Sales",
+     "child_ids": [
+      4056552002,
+      4049392002,
+      4049390002,
+      4082996002,
+      4116732002,
+      4081679002,
+      4069999002,
+      4114422002,
+      4063189002,
+      4082997002,
+      4078041002,
+      4049393002,
+      4049395002,
+      4123183002,
+      4128797002,
+      4052317002,
+      4049394002,
+      4135188002,
+      4078198002,
+      4049391002,
+      4083014002,
+      4106923002,
+      4051635002
+     ],
+     "parent_id": null
+    }
+   ],
+   "offices": [],
+   "include_ai_disclaimer": null,
+   "ai_opt_out_request_url": null
+  },
+  {
+   "absolute_url": "https://www.druva.com/why-druva/explore/careers/jobs/8743562002/?gh_jid=8743562002",
+   "data_compliance": [
+    {
+     "type": "gdpr",
+     "requires_consent": false,
+     "requires_processing_consent": false,
+     "requires_retention_consent": false,
+     "retention_period": null,
+     "demographic_data_consent_applies": false
+    }
+   ],
+   "internal_job_id": 6496521002,
+   "location": {
+    "name": "Santa Clara, CA"
+   },
+   "metadata": null,
+   "id": 8743562002,
+   "updated_at": "2026-11-04T16:42:04-05:00",
+   "requisition_id": "2864",
+   "title": "Field CTO",
+   "company_name": "Druva",
+   "first_published": "2026-08-31T16:12:06-04:00",
+   "language": "en",
+   "application_deadline": null,
+   "content": "&lt;p&gt;&lt;strong&gt;About Druva&lt;/strong&gt;&lt;/p&gt;\n&lt;p&gt;Druva is the resilience foundation for the AI enterprise, helping organizations secure and recover from connected risk across data, cyber, identity, and AI. The Resilience Cloud is a fully managed, cloud-native SaaS platform that delivers air-gapped and immutable protection across cloud, SaaS, on-premises, endpoint, and edge environments. Powered by Dru MetaGraph, Druva\u2019s graph-powered intelligence layer, the platform connects critical business context so customers can understand risk, respond faster, recover cleanly, and govern data with greater confidence.&lt;br&gt;&lt;br&gt;Trusted by nearly 7,500 customers, including 75 of the Fortune 500, Druva helps safeguard the critical information and systems businesses depend on",
+   "departments": [
+    {
+     "id": 4049356002,
+     "name": "Engineering Management",
+     "child_ids": [],
+     "parent_id": 4049345002
+    }
+   ],
+   "offices": [
+    {
+     "id": 4027410002,
+     "name": "Santa Clara, CA",
+     "location": "Santa Clara, California, United States",
+     "child_ids": [],
+     "parent_id": 4027414002
+    }
+   ],
+   "include_ai_disclaimer": true,
+   "ai_opt_out_request_url": "http://app2.greenhouse.io/ai_opt_out_request/job_post/8743562002/ai_opt_out"
+  },
+  {
+   "absolute_url": "https://www.druva.com/why-druva/explore/careers/jobs/8932446002/?gh_jid=8932446002",
+   "data_compliance": [
+    {
+     "type": "gdpr",
+     "requires_consent": false,
+     "requires_processing_consent": false,
+     "requires_retention_consent": false,
+     "retention_period": null,
+     "demographic_data_consent_applies": false
+    }
+   ],
+   "internal_job_id": 6579148002,
+   "location": {
+    "name": "New York City"
+   },
+   "metadata": null,
+   "id": 8932446002,
+   "updated_at": "2026-11-13T10:33:31-05:00",
+   "requisition_id": "2916",
+   "title": "Global Account Manager (NY/NJ)",
+   "company_name": "Druva",
+   "first_published": "2026-11-11T17:00:18-05:00",
+   "language": "en",
+   "application_deadline": null,
+   "content": "&lt;p&gt;&lt;strong&gt;About Druva&lt;/strong&gt;&lt;/p&gt;\n&lt;p&gt;Druva is the resilience foundation for the AI enterprise, helping organizations secure and recover from connected risk across data, cyber, identity, and AI. The Resilience Cloud is a fully managed, cloud-native SaaS platform that delivers air-gapped and immutable protection across cloud, SaaS, on-premises, endpoint, and edge environments. Powered by Dru MetaGraph, Druva\u2019s graph-powered intelligence layer, the platform connects critical business context so customers can understand risk, respond faster, recover cleanly, and govern data with greater confidence.&lt;br&gt;&lt;br&gt;Trusted by nearly 7,500 customers, including 75 of the Fortune 500, Druva helps safeguard the critical information and systems businesses depend on",
+   "departments": [
+    {
+     "id": 4081679002,
+     "name": "Large Enterprise Acquire",
+     "child_ids": [],
+     "parent_id": 4049384002
+    }
+   ],
+   "offices": [
+    {
+     "id": 4027428002,
+     "name": "Remote, US",
+     "location": null,
+     "child_ids": [],
+     "parent_id": 4027414002
+    }
+   ],
+   "include_ai_disclaimer": true,
+   "ai_opt_out_request_url": "http://app2.greenhouse.io/ai_opt_out_request/job_post/8932446002/ai_opt_out"
+  }
+ ],
+ "meta": {
+  "total": 18
+ }
+}
