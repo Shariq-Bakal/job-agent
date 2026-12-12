@@ -1,0 +1,165 @@
+{
+ "comments": "Search results come 20 to a page. Pass ?page=2, ?page=3 and so on for more; there is no cursor on search. Cursor pagination (nextCursor) is only on /jobs/api, the browse feed. 13/03/2026: The API has been updated to include the companySlug field in the response.",
+ "updatedAt": 1797007337,
+ "offset": 0,
+ "limit": 20,
+ "totalCount": 415,
+ "jobs": [
+  {
+   "title": "React Developer",
+   "excerpt": "About The Job Accelerate your career with PradeepIT PradeepIT is one of the largest, globally recognized IT Consulting firm to connect Indias deeply vetted talent team to global customer.",
+   "companyName": "PradeepIT Consulting Services Pvt Ltd",
+   "companySlug": "pradeepit-consulting-services-pvt-ltd",
+   "companyLogo": "https://cdn-images.himalayas.app/6fab62ojb6wkuftxpvkflmbcqakl",
+   "employmentType": "Full Time",
+   "minSalary": null,
+   "maxSalary": null,
+   "salaryPeriod": "annual",
+   "seniority": [
+    "Mid-level"
+   ],
+   "currency": null,
+   "locationRestrictions": [
+    "India"
+   ],
+   "timezoneRestrictions": [
+    5.5
+   ],
+   "categories": [
+    "React-Developer",
+    "Front-End-Developer",
+    "React-Engineer",
+    "JavaScript-Developer",
+    "Web-Developer",
+    "React-Frontend-Developer",
+    "Frontend-React-Developer",
+    "React-Software-Engineer",
+    "React-TypeScript-Developer",
+    "Developer"
+   ],
+   "parentCategories": [
+    "Developer"
+   ],
+   "description": "<h3>About The Job</h3><h3>Accelerate your career with PradeepIT</h3><p>PradeepIT is one of the largest, globally recognized IT Consulting firm to connect Indias deeply vetted talent team to global customer.</p><p>Were headquartered in Bengaluru, Silicon Valley of India. PradeepITs customers include SAP Lab, Bosch, Rolls-Royce, Daikin, Daimler and J&amp;J and hundreds of other Fortune 500 companies and fast-growing startups.</p><p>With continuous hard work and working remotely by choice, PradeepIT is certified as a Great Place to Work! Trusted by leading brands and fortune 500 companies from around the world, we have achieved:</p><h3>6+ Years of Experience</h3><h3>580+ Open source technology ",
+   "pubDate": 1796058535,
+   "expiryDate": 1801242535,
+   "applicationLink": "https://himalayas.app/companies/pradeepit-consulting-services-pvt-ltd/jobs/react-developer?utm_source=api",
+   "guid": "https://himalayas.app/companies/pradeepit-consulting-services-pvt-ltd/jobs/react-developer"
+  },
+  {
+   "title": "UI  React Developer",
+   "excerpt": "Technical Skills Programming : React, ES6, Typescript, React Hooks Libraries : Redux, Redux Saga, Axios, Jest Styling : SCSS, Styled components Database : NoSQL Backend : Node JS Version Control : Git",
+   "companyName": "PradeepIT Consulting Services Pvt Ltd",
+   "companySlug": "pradeepit-consulting-services-pvt-ltd",
+   "companyLogo": "https://cdn-images.himalayas.app/6fab62ojb6wkuftxpvkflmbcqakl",
+   "employmentType": "Full Time",
+   "minSalary": null,
+   "maxSalary": null,
+   "salaryPeriod": "annual",
+   "seniority": [
+    "Mid-level"
+   ],
+   "currency": null,
+   "locationRestrictions": [
+    "India"
+   ],
+   "timezoneRestrictions": [
+    5.5
+   ],
+   "categories": [
+    "Front-End-Developer",
+    "React-Developer",
+    "UI-Developer",
+    "Web-Developer",
+    "JavaScript-Developer",
+    "React-UI-Development",
+    "UI-Frontend-Developer",
+    "React-Frontend-Developer",
+    "Frontend-React-Developer",
+    "React-Frontend-Engineer"
+   ],
+   "parentCategories": [
+    "Developer"
+   ],
+   "description": "<h3>Technical Skills</h3><p> Programming : React, ES6, Typescript, React Hooks</p><p> Libraries : Redux, Redux Saga, Axios, Jest</p><h3> Styling : SCSS, Styled components</h3><h3> Database : NoSQL</h3><h3> Backend : Node JS</h3><h3> Version Control : Git</h3><h3> IDE Tools : VS Code</h3><h3>Software Development and Operations:</h3><p> Strong understanding of software development life cycles.</p><h3> Experience with CI/CD pipelines.</h3><p> Working knowledge of Azure DevOps (ADO) or Jira or Git</p><h3>Experience:</h3><p> 5+ years of experience in software development.</p><p> Hands-on experience in building React web applications.</p><p> Hands-on experience in React state management libraries ",
+   "pubDate": 1796058545,
+   "expiryDate": 1801242545,
+   "applicationLink": "https://himalayas.app/companies/pradeepit-consulting-services-pvt-ltd/jobs/ui-react-developer?utm_source=api",
+   "guid": "https://himalayas.app/companies/pradeepit-consulting-services-pvt-ltd/jobs/ui-react-developer"
+  },
+  {
+   "title": "React Native Developer",
+   "excerpt": "We are looking for a talented and experienced React Native Developer to join our innovative team and help develop cutting-edge mobile solutions that align with our commitment to excellence.",
+   "companyName": "Hivex",
+   "companySlug": "hivex",
+   "companyLogo": "https://cdn-images.himalayas.app/tscbts3inxevaxnd6lj8tvl4xm7v",
+   "employmentType": "Full Time",
+   "minSalary": null,
+   "maxSalary": null,
+   "salaryPeriod": "annual",
+   "seniority": [
+    "Mid-level"
+   ],
+   "currency": null,
+   "locationRestrictions": [],
+   "timezoneRestrictions": [
+    -11,
+    -10,
+    -9.5,
+    -9,
+    -8,
+    -7,
+    -6,
+    -5,
+    -4,
+    -3.5,
+    -3,
+    -2,
+    -1,
+    0,
+    1,
+    2,
+    3,
+    3.5,
+    4,
+    4.5,
+    5,
+    5.5,
+    5.75,
+    6,
+    6.5,
+    7,
+    8,
+    8.75,
+    9,
+    9.5,
+    10,
+    10.5,
+    11,
+    12,
+    12.75,
+    13,
+    14
+   ],
+   "categories": [
+    "React-Native-Developer",
+    "Mobile-Application-Developer",
+    "React-Developer",
+    "Cross-Platform-Developer",
+    "Software-Developer",
+    "React-Native-Engineer",
+    "React-Native-Development",
+    "React-Native",
+    "Developer"
+   ],
+   "parentCategories": [
+    "Developer"
+   ],
+   "description": "<p>We are looking for a talented and experienced <strong>React Native Developer</strong> to join our innovative team and help develop cutting-edge mobile solutions that align with our commitment to excellence.</p><h3>Requirements:</h3><ul>\n<li>3+ years of experience with React Native.</li>\n<li>Excellent knowledge of React Native.</li>\n<li>Experience with React Native Web.</li>\n<li>Proficiency in writing clean and high-quality code in TypeScript.</li>\n<li>Experience working with RESTful APIs and Axios for HTTP requests.</li>\n<li>Deep understanding of Redux.</li>\n<li>Experience writing unit and integration tests.</li>\n<li>Proficiency with React Navigation.</li>\n<li>Understanding of debugging, ",
+   "pubDate": 1797007337,
+   "expiryDate": 1802191337,
+   "applicationLink": "https://himalayas.app/companies/hivex/jobs/react-native-developer-5428119961?utm_source=api",
+   "guid": "https://himalayas.app/companies/hivex/jobs/react-native-developer-5428119961"
+  }
+ ]
+}

@@ -362,6 +362,8 @@ def test_scheduler_switch_controls_next_run(engine):
         assert next_run is not None
         assert timedelta(hours=1.9) < next_run - datetime.now(next_run.tzinfo) <= timedelta(hours=2)
         assert automation._next_run(automation.SUMMARY_JOB).hour == 21
+        remote = automation._next_run(automation.SOURCE_JOBS["remote"])
+        assert timedelta(hours=5.9) < remote - datetime.now(remote.tzinfo) <= timedelta(hours=6)
         automation.set_enabled(False)
         assert automation._next_run(automation.CYCLE_JOB) is None
     finally:

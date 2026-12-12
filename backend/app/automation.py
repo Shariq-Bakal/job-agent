@@ -38,13 +38,14 @@ from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 from sqlmodel import Session, func, select
 
-from app import agent, db, inbox, llm, mailer, notify, scraper
+from app import agent, db, inbox, llm, mailer, notify, scraper, sources
 from app.config import settings
 from app.models import AppState, AutomationRun, EmailDraft, Job, JobStatus, RawPost, Reply
 
 log = logging.getLogger(__name__)
 
 CYCLE_JOB, SUMMARY_JOB, PLAN_JOB = "cycle", "daily_summary", "plan_linkedin"
+SOURCE_JOBS = {"remote": "sources_remote", "boards": "sources_boards", "alerts": "sources_alerts"}
 SCRAPE_JOB_PREFIX = "scrape-"  # scrape-1, scrape-2: today's random LinkedIn scrape times
 ENABLED, SCRAPE_PAUSED, SEND_PAUSED = "scheduler_enabled", "scrape_paused", "send_paused"
 LINKEDIN_ON = "linkedin_enabled"  # "false" = the Dashboard's LinkedIn switch is OFF
@@ -542,6 +543,18 @@ def _scheduled_scrape() -> None:
         log.exception("Scheduled scrape crashed")
 
 
+def source_triggers() -> dict:
+    """When each group of other job sources runs."""
+    return {"remote": IntervalTrigger(hours=settings.REMOTE_BOARDS_EVERY_HOURS)}
+
+
+def _scheduled_sources(group: str) -> None:
+    try:
+        sources.run_group(group)
+    except Exception:  # the scheduler thread must survive
+        log.exception("Scheduled %s sources crashed", group)
+
+
 def start_scheduler() -> None:
     """Called once when the backend starts. Jobs start paused if the switch is off."""
     global scheduler
@@ -551,6 +564,9 @@ def start_scheduler() -> None:
     scheduler.add_job(_scheduled_cycle, IntervalTrigger(hours=settings.SCHEDULE_HOURS), id=CYCLE_JOB)
     scheduler.add_job(daily_summary, CronTrigger(hour=settings.DAILY_SUMMARY_HOUR, minute=0), id=SUMMARY_JOB)
     scheduler.add_job(plan_linkedin_day, CronTrigger(hour=0, minute=5), id=PLAN_JOB)  # new random times
+    # Other job sources: they find jobs only (new jobs with an email are drafted by the cycle)
+    for group, trigger in source_triggers().items():
+        scheduler.add_job(_scheduled_sources, trigger, args=[group], id=SOURCE_JOBS[group])
     scheduler.start()
     with db.new_session() as session:
         _apply_switch(get_state(session, ENABLED) == "true")

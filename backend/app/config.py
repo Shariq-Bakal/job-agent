@@ -118,6 +118,10 @@ class Settings(BaseSettings):
     BOUNCE_RATE_MIN_SENT: int = Field(default=20, ge=1, le=1000)
     MAX_BOUNCES_FEW_SENT: int = Field(default=3, ge=1, le=100)
     DAILY_SUMMARY_HOUR: int = Field(default=21, ge=0, le=23)  # 21 = 9 PM, your local time
+    # Other job sources (app/sources): they only FIND jobs, nothing is submitted on a website.
+    REMOTE_BOARDS_EVERY_HOURS: float = Field(default=6, ge=6, le=48)  # Remotive allows 4 calls a day
+    COMPANY_BOARDS_HOUR: int = Field(default=7, ge=0, le=23)  # once a day, local time
+    JOB_ALERTS_EVERY_HOURS: float = Field(default=3, ge=1, le=24)  # job-alert emails in Gmail
 
     # Reply tracking (Gmail IMAP, same app password as sending)
     IMAP_HOST: str = "imap.gmail.com"

@@ -18,7 +18,7 @@ import re
 import threading
 import time
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from urllib.parse import urlsplit
 
 import httpx
@@ -50,6 +50,7 @@ REQUEST_TIMEOUT = 30
 PAUSE_SECONDS = (1.0, 3.0)  # random pause between two requests to the same website
 MAX_DESCRIPTION_CHARS = 12_000
 MAX_REASON_CHARS = 200
+MAX_AGE_DAYS = 30  # older listings are usually filled already (some feeds keep 2-year-old jobs)
 
 
 # ---------- the shape every source produces ----------
@@ -173,6 +174,8 @@ def listing_problem(listing: Listing) -> str | None:
     title = normalize_text(listing.title)
     if not title.strip():
         return "no title"
+    if listing.posted_at and listing.posted_at < datetime.now(UTC) - timedelta(days=MAX_AGE_DAYS):
+        return f"older than {MAX_AGE_DAYS} days"
     if problem := title_problem(title):
         return problem[:MAX_REASON_CHARS]
     if word := find_reject_word(title):
@@ -447,6 +450,8 @@ def parse_date(value: str | float | None) -> datetime | None:
     if value in (None, ""):
         return None
     try:
+        if isinstance(value, str) and value.strip().isdigit():
+            value = int(value.strip())
         if isinstance(value, int | float):
             seconds = value / 1000 if value > 10**11 else value
             return datetime.fromtimestamp(seconds, UTC)
