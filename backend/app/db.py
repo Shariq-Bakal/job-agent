@@ -6,6 +6,7 @@ from typing import Any
 
 from sqlalchemy import Engine, event, inspect, text
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm.attributes import flag_modified
 from sqlmodel import Session, SQLModel, create_engine, select
 
 from app.config import settings
@@ -53,6 +54,7 @@ def create_db_and_tables() -> None:
     create_missing_indexes()
     drop_old_indexes()
     fill_company_keys()
+    fill_match_scores()
 
 
 def fill_company_keys() -> None:
@@ -64,6 +66,17 @@ def fill_company_keys() -> None:
         jobs = session.exec(select(Job).where(Job.company_key.is_(None), Job.company.is_not(None))).all()
         for job in jobs:
             job.company_key = company_key(job.company)
+            session.add(job)
+        session.commit()
+
+
+def fill_match_scores() -> None:
+    """Jobs saved before the match score existed get one (saving a job computes it)."""
+    from app.models import Job
+
+    with Session(engine) as session:
+        for job in session.exec(select(Job).where(Job.match_score.is_(None))).all():
+            flag_modified(job, "role")  # a real UPDATE, so scoring's before_update hook runs
             session.add(job)
         session.commit()
 

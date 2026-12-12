@@ -23,6 +23,8 @@ class JobStatus(StrEnum):
     interview = "interview"
     bounced = "bounced"
     apply_manually = "apply_manually"  # found on a website, no recruiter email: apply via the link
+    applied = "applied"  # you applied on the website yourself ("I applied")
+    skipped = "skipped"  # a website job you chose not to apply to ("Skip")
 
 
 class ApplicationStatus(StrEnum):
@@ -76,6 +78,7 @@ class Job(SQLModel, table=True):
     location: str | None = None
     status: JobStatus = Field(default=JobStatus.new, index=True)
     reject_reason: str | None = None
+    match_score: int | None = Field(default=None, index=True)  # 0-100, see app/scoring.py
     tags: str | None = None  # "bond, stipend, training" from the post: shown, never a reject reason
     notes: str | None = None
     created_at: datetime = Field(default_factory=utcnow, index=True)
@@ -199,3 +202,7 @@ class ModelLimit(SQLModel, table=True):
     until: datetime
     reason: str
     updated_at: datetime = Field(default_factory=utcnow)
+
+
+# Saving a Job always refreshes its match score (an SQLAlchemy hook, registered on import).
+import app.scoring  # noqa: E402, F401

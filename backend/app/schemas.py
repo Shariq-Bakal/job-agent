@@ -22,13 +22,20 @@ class JobCreate(BaseModel):
 
 # Statuses you may set by hand. "drafted", "approved" and "sent" only come from
 # their own steps (draft / approve / send), so the review gate can't be skipped.
-ManualJobStatus = Literal["new", "rejected", "replied", "interview", "bounced"]
+# "applied" / "skipped" / back to "apply_manually" (undo) are the Apply manually page's buttons.
+ManualJobStatus = Literal[
+    "new", "rejected", "replied", "interview", "bounced", "apply_manually", "applied", "skipped"
+]
 
 
 class JobUpdate(BaseModel):
     status: ManualJobStatus | None = None
     notes: str | None = Field(default=None, max_length=2000)
     reject_reason: str | None = Field(default=None, max_length=300)
+
+
+class CoverNote(BaseModel):
+    text: str
 
 
 class JobList(BaseModel):

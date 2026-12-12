@@ -1,16 +1,19 @@
 """Job routes: list, read, add by hand, update."""
 
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, func, select
 
+from app import agent
+from app.cover_note import cover_note
 from app.db import get_session
 from app.filters import normalize_email, tags_text, text_hash
 from app.models import EmailDraft, Job, JobStatus, RawPost
 from app.old_sent import OLD_SCRIPT_REASON, emailed_by_old_script
-from app.schemas import JobCreate, JobDetail, JobList, JobUpdate
+from app.schemas import CoverNote, JobCreate, JobDetail, JobList, JobUpdate
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
 
@@ -45,11 +48,12 @@ def list_jobs(
     page: int = Query(default=1, ge=1),
     limit: int = Query(default=20, ge=1, le=100),
     days: int | None = Query(default=None, ge=1, le=365),
+    sort: Literal["newest", "score"] = "newest",
     session: Session = Depends(get_session),
 ) -> JobList:
     """One page of jobs, newest first, optionally of one status.
     days: only jobs posted (or, when the posted date is unknown, found) in the last N days.
-    Older jobs are only hidden, never deleted."""
+    Older jobs are only hidden, never deleted. sort=score: best match first (see app/scoring.py)."""
     query = select(Job)
     count_query = select(func.count()).select_from(Job)
     if status_ is not None:
@@ -63,10 +67,22 @@ def list_jobs(
     total = session.exec(count_query).one()
     # website jobs: newest POSTED first; everything else keeps the found-date order
     newest = job_date() if status_ == JobStatus.apply_manually else Job.created_at
-    items = session.exec(
-        query.order_by(newest.desc(), Job.id.desc()).offset((page - 1) * limit).limit(limit)
-    ).all()
+    order = [newest.desc(), Job.id.desc()]
+    if sort == "score":
+        order.insert(0, Job.match_score.desc())
+    items = session.exec(query.order_by(*order).offset((page - 1) * limit).limit(limit)).all()
     return JobList(items=items, total=total, page=page, limit=limit)
+
+
+@router.get("/{job_id}/cover-note", response_model=CoverNote)
+def get_cover_note(job_id: int, session: Session = Depends(get_session)) -> CoverNote:
+    """A short note to paste into a job website's application form (from my_profile.json)."""
+    job = get_job_or_404(session, job_id)
+    try:
+        profile = agent.load_profile()
+    except agent.ProfileError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    return CoverNote(text=cover_note(job, profile))
 
 
 @router.get("/{job_id}", response_model=JobDetail)
