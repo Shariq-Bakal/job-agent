@@ -46,6 +46,7 @@ log = logging.getLogger(__name__)
 
 CYCLE_JOB, SUMMARY_JOB, PLAN_JOB = "cycle", "daily_summary", "plan_linkedin"
 SOURCE_JOBS = {"remote": "sources_remote", "boards": "sources_boards", "alerts": "sources_alerts"}
+BOARDS_JITTER_SECONDS = 30 * 60  # company boards: a different minute every day
 SCRAPE_JOB_PREFIX = "scrape-"  # scrape-1, scrape-2: today's random LinkedIn scrape times
 ENABLED, SCRAPE_PAUSED, SEND_PAUSED = "scheduler_enabled", "scrape_paused", "send_paused"
 LINKEDIN_ON = "linkedin_enabled"  # "false" = the Dashboard's LinkedIn switch is OFF
@@ -545,7 +546,11 @@ def _scheduled_scrape() -> None:
 
 def source_triggers() -> dict:
     """When each group of other job sources runs."""
-    return {"remote": IntervalTrigger(hours=settings.REMOTE_BOARDS_EVERY_HOURS)}
+    return {
+        "remote": IntervalTrigger(hours=settings.REMOTE_BOARDS_EVERY_HOURS),
+        "boards": CronTrigger(hour=settings.COMPANY_BOARDS_HOUR, minute=0, jitter=BOARDS_JITTER_SECONDS),
+        "alerts": IntervalTrigger(hours=settings.JOB_ALERTS_EVERY_HOURS),
+    }
 
 
 def _scheduled_sources(group: str) -> None:

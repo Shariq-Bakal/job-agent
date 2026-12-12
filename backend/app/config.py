@@ -122,6 +122,7 @@ class Settings(BaseSettings):
     REMOTE_BOARDS_EVERY_HOURS: float = Field(default=6, ge=6, le=48)  # Remotive allows 4 calls a day
     COMPANY_BOARDS_HOUR: int = Field(default=7, ge=0, le=23)  # once a day, local time
     JOB_ALERTS_EVERY_HOURS: float = Field(default=3, ge=1, le=24)  # job-alert emails in Gmail
+    JOB_ALERTS_LOOKBACK_DAYS: int = Field(default=7, ge=1, le=60)
 
     # Reply tracking (Gmail IMAP, same app password as sending)
     IMAP_HOST: str = "imap.gmail.com"

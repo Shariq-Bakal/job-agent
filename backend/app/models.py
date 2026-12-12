@@ -167,6 +167,16 @@ class AppState(SQLModel, table=True):
     value: str | None = None
 
 
+class SeenAlertEmail(SQLModel, table=True):
+    """A job-alert email (Naukri, LinkedIn Jobs...) already read: never read twice.
+    The email itself stays in Gmail untouched (read-only: not moved, deleted or marked read)."""
+
+    message_id: str = Field(primary_key=True)
+    source: str  # "alert:naukri"
+    jobs_found: int = 0
+    seen_at: datetime = Field(default_factory=utcnow)
+
+
 class TokenUsage(SQLModel, table=True):
     """AI tokens used per local day and model (one row each), shown on the Dashboard."""
 
