@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import AutomationPanel from "@/components/AutomationPanel";
 import Button from "@/components/Button";
 import { DryRunBadge, ErrorBox, Loading } from "@/components/Feedback";
+import SourcesPanel from "@/components/SourcesPanel";
 import StatCard from "@/components/StatCard";
 import RecentDrafts from "@/components/RecentDrafts";
 import UsagePanel from "@/components/UsagePanel";
@@ -12,6 +13,7 @@ import {
   getScrapeStatus,
   getRecentDrafts,
   getSendStatus,
+  getSourceRuns,
   getStats,
   getUsage,
   resumeAutomation,
@@ -34,14 +36,15 @@ export default function Dashboard() {
   const [auto, setAuto] = useState(null);
   const [usage, setUsage] = useState(null);
   const [drafts, setDrafts] = useState(null);
+  const [sourceRuns, setSourceRuns] = useState(null);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(null); // which button is waiting for the server
 
-  // Load everything the dashboard shows (6 requests in parallel), then store it.
+  // Load everything the dashboard shows (8 requests in parallel), then store it.
   const refresh = useCallback(
     () =>
       loadAll()
-        .then(({ s, sc, b, se, a, u, d }) => {
+        .then(({ s, sc, b, se, a, u, d, sr }) => {
           setStats(s);
           setScrape(sc);
           setBatch(b);
@@ -49,6 +52,7 @@ export default function Dashboard() {
           setAuto(a);
           setUsage(u);
           setDrafts(d);
+          setSourceRuns(sr);
           setError(null);
         })
         .catch((e) => setError(e.message)),
@@ -154,6 +158,14 @@ export default function Dashboard() {
         </Panel>
       </div>
 
+      {stats && (
+        <SourcesPanel
+          today={stats.found_today_by_source}
+          lastRuns={sourceRuns}
+          applyManually={counts.apply_manually}
+        />
+      )}
+
       <RecentDrafts drafts={drafts} />
       <UsagePanel usage={usage} />
     </div>
@@ -161,7 +173,7 @@ export default function Dashboard() {
 }
 
 async function loadAll() {
-  const [s, sc, b, se, a, u, d] = await Promise.all([
+  const [s, sc, b, se, a, u, d, sr] = await Promise.all([
     getStats(),
     getScrapeStatus(),
     getDraftBatchStatus(),
@@ -169,8 +181,9 @@ async function loadAll() {
     getAutomation(),
     getUsage(),
     getRecentDrafts(10),
+    getSourceRuns(),
   ]);
-  return { s, sc, b, se, a, u, d };
+  return { s, sc, b, se, a, u, d, sr };
 }
 
 function Panel({ title, children }) {

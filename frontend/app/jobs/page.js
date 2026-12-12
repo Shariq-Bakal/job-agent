@@ -1,5 +1,6 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useState } from "react";
 import { ErrorBox, Loading } from "@/components/Feedback";
 import JobTable from "@/components/JobTable";
 import Pagination from "@/components/Pagination";
@@ -20,8 +21,19 @@ const TABS = [
 ];
 const LIMIT = 20;
 
-export default function JobsPage() {
-  const [tab, setTab] = useState("new");
+// useSearchParams needs a Suspense boundary in Next.js.
+export default function JobsPageWithParams() {
+  return (
+    <Suspense>
+      <JobsPage />
+    </Suspense>
+  );
+}
+
+function JobsPage() {
+  // /jobs?status=apply_manually opens that tab (the Dashboard links to it)
+  const initialTab = useSearchParams().get("status");
+  const [tab, setTab] = useState(TABS.includes(initialTab) ? initialTab : "new");
   const [page, setPage] = useState(1);
   const [result, setResult] = useState(null); // { key, data } of the last response
   const [error, setError] = useState(null);

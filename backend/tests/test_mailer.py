@@ -320,6 +320,18 @@ def test_stats(client, session, cfg):
     assert s["jobs_by_status"]["new"] == 1 and s["jobs_by_status"]["approved"] == 1
     assert s["jobs_by_status"]["sent"] == 0 and s["total_jobs"] == 2
     assert s["dry_run"] is False and s["followups_due"] == 0
+    assert s["found_today_by_source"] == {"linkedin": 2}  # no source recorded = an old LinkedIn job
+
+
+def test_stats_counts_todays_jobs_per_source(client, session, cfg):
+    session.add(Job(source="greenhouse", external_id="a/1", status=JobStatus.apply_manually))
+    session.add(Job(source="greenhouse", external_id="a/2", status=JobStatus.apply_manually))
+    session.add(Job(source="remoteok", external_id="9", status=JobStatus.rejected))  # filtered out
+    session.add(Job(source="alert:naukri", external_id="5", status=JobStatus.new, email="hr@x.com"))
+    session.add(Job(source="linkedin", status=JobStatus.new, email="hr@y.com",
+                    created_at=datetime.now(UTC) - timedelta(days=2)))  # fmt: skip
+    session.commit()
+    assert client.get("/stats").json()["found_today_by_source"] == {"greenhouse": 2, "alert:naukri": 1}
 
 
 def test_manual_application_status_cannot_be_dry_run(client, session, cfg):
