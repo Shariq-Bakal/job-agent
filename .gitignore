@@ -28,3 +28,7 @@ backend/data/*.pdf
 backend/data/my_profile*.json
 *.db-wal
 *.db-shm
+
+# test coverage data
+.coverage
+htmlcov/
