@@ -18,10 +18,11 @@ from functools import lru_cache
 from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError, field_validator
-from sqlmodel import Session, delete
+from sqlmodel import Session, delete, select
 
 from app import llm
 from app.config import settings
+from app.dedupe import company_key, similar_titles
 from app.filters import (
     NOT_REMOTE_RE,
     allowed_place_found,
@@ -1022,6 +1023,7 @@ def _run_pipeline(session: Session, job_id: int) -> PipelineResult:
                 session.commit()
                 session.refresh(job)
                 return PipelineResult(job=job, rejected=True)
+            retire_website_duplicates(session, job)
 
         profile = profile_for(full_profile, job, post_text)  # after classify: technologies known
         greet = greeting_name(job, raw and raw.author_url)
@@ -1142,6 +1144,24 @@ def _polish_review(
 
 
 RELEVANCE_REJECTS = ("ai: not a software developer role", "ai: not my stack", "ai: location")
+
+
+def retire_website_duplicates(session: Session, job: Job) -> None:
+    """Same company + similar title as a website job waiting for a manual apply: this job has
+    a recruiter email, so it wins and the website copy is set aside (shown once, not twice)."""
+    job.company_key = company_key(job.company)
+    if not job.company_key:
+        return
+    others = session.exec(
+        select(Job).where(
+            Job.company_key == job.company_key, Job.status == JobStatus.apply_manually, Job.id != job.id
+        )
+    ).all()
+    for other in others:
+        if similar_titles(other.role, job.role):
+            other.status, other.reject_reason = JobStatus.rejected, f"duplicate of #{job.id} (has an email)"
+            session.add(other)
+            log.info("Job %s: website job %s is the same job, set aside", job.id, other.id)
 
 
 def classify_and_check(job: Job, post_text: str) -> str | None:

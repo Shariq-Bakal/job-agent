@@ -6,7 +6,7 @@ from typing import Any
 
 from sqlalchemy import Engine, event, inspect, text
 from sqlalchemy.exc import SQLAlchemyError
-from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import Session, SQLModel, create_engine, select
 
 from app.config import settings
 
@@ -52,6 +52,20 @@ def create_db_and_tables() -> None:
     add_missing_columns()
     create_missing_indexes()
     drop_old_indexes()
+    fill_company_keys()
+
+
+def fill_company_keys() -> None:
+    """Older jobs get their company key, so website jobs are checked against them too."""
+    from app.dedupe import company_key
+    from app.models import Job
+
+    with Session(engine) as session:
+        jobs = session.exec(select(Job).where(Job.company_key.is_(None), Job.company.is_not(None))).all()
+        for job in jobs:
+            job.company_key = company_key(job.company)
+            session.add(job)
+        session.commit()
 
 
 def add_missing_columns() -> None:
