@@ -269,7 +269,10 @@ class AutomationOut(BaseModel):
     next_scrape_at: datetime | None
     next_summary_at: datetime | None
     interval_hours: float
-    scrape_interval_hours: float
+    linkedin_enabled: bool
+    linkedin_scrapes_per_day: int
+    linkedin_runs_today: int
+    scrape_paused_until: str | None
     auto_send: bool
     dry_run: bool
     scrape_paused: str | None

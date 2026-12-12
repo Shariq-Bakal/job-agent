@@ -2,6 +2,7 @@
 LinkedIn, the AIs, Gmail SMTP and IMAP are all fakes."""
 
 import json
+import random
 import smtplib
 import threading
 from datetime import UTC, datetime, timedelta
@@ -457,20 +458,36 @@ def test_the_two_hourly_cycle_does_not_scrape_and_the_scrape_job_only_scrapes(mo
     assert [name for name, _ in automation.STEPS] == ["scrape", "draft", "replies", "send"]  # "Run now"
 
 
-def test_scrape_runs_every_4_hours_plus_a_random_0_to_30_minutes(engine):
+def test_linkedin_is_scraped_at_2_random_times_a_day_at_least_4_hours_apart():
+    from datetime import date
+
+    for seed in range(50):
+        times = automation.pick_scrape_times(date(2026, 12, 12), random.Random(seed))
+        assert len(times) == 2
+        assert all(9 <= t.hour < 21 for t in times)
+        assert times[1] - times[0] >= timedelta(hours=4)
+    a = automation.pick_scrape_times(date(2026, 12, 12), random.Random(1))
+    b = automation.pick_scrape_times(date(2026, 12, 12), random.Random(2))
+    assert a != b  # different random times
+
+
+def test_planner_schedules_todays_scrapes_and_the_switch_pauses_them(engine, monkeypatch):
+    now = datetime.now().astimezone()
+    monkeypatch.setattr(
+        automation,
+        "pick_scrape_times",
+        lambda day, rng=None: [now + timedelta(hours=1), now + timedelta(hours=6)],
+    )
     automation.start_scheduler()
     try:
-        assert automation._next_run(automation.SCRAPE_JOB) is None  # off by default
+        assert automation.next_scrape_at() is None  # Automatic mode off by default: paused
         automation.set_enabled(True)
-        job = automation.scheduler.get_job(automation.SCRAPE_JOB)
-        assert job.trigger.interval == timedelta(hours=4) and job.trigger.jitter == 30 * 60
-        next_scrape = automation._next_run(automation.SCRAPE_JOB)
-        wait = next_scrape - datetime.now(next_scrape.tzinfo)
-        assert timedelta(hours=3.9) < wait <= timedelta(hours=4, minutes=30)
+        assert abs(automation.next_scrape_at() - (now + timedelta(hours=1))) < timedelta(seconds=1)
+        assert automation._next_run(automation.PLAN_JOB).hour == 0  # new random times every night
         cycle = automation._next_run(automation.CYCLE_JOB)
         assert cycle - datetime.now(cycle.tzinfo) <= timedelta(hours=2)  # the rest stays every 2 h
         automation.set_enabled(False)
-        assert automation._next_run(automation.SCRAPE_JOB) is None
+        assert automation.next_scrape_at() is None
     finally:
         automation.stop_scheduler()
         automation.scheduler = None
@@ -487,6 +504,61 @@ def test_a_long_scrape_does_not_make_the_cycle_skip(world, session):
         automation._scrape_run_lock.release()
 
 
-def test_status_shows_the_next_scrape(client):
+def test_status_shows_the_next_scrape_and_the_linkedin_switch(client):
     data = client.get("/automation").json()
-    assert "next_scrape_at" in data and data["scrape_interval_hours"] == 4
+    assert "next_scrape_at" in data and data["linkedin_scrapes_per_day"] == 2
+    assert data["linkedin_enabled"] is True and data["linkedin_runs_today"] == 0
+    assert client.post("/automation/linkedin", json={"enabled": False}).json()["linkedin_enabled"] is False
+    assert client.post("/automation/linkedin", json={"enabled": True}).json()["linkedin_enabled"] is True
+
+
+# ---------- LinkedIn safety ----------
+
+
+def test_linkedin_switch_off_means_no_scrape_anywhere(world, session, client, monkeypatch):
+    automation.set_linkedin_enabled(False)
+    started = []
+    monkeypatch.setattr(automation.scraper, "run_scrape", lambda *a, **k: started.append(1))
+    automation.scraper.status.running = False
+    deps = world()
+    assert automation.step_scrape(deps) == {"skipped": "LinkedIn scraping is switched OFF on the Dashboard"}
+    response = client.post("/scrape", json={})
+    assert response.status_code == 409 and "switched OFF" in response.json()["detail"]
+    assert started == []
+
+
+def finished_scrape(*args, **kwargs):
+    automation.scraper.status.running = False  # what the real run_scrape does at the end
+
+
+def test_at_most_2_linkedin_scrapes_a_day(world, session, client, monkeypatch):
+    monkeypatch.setattr(automation.scraper, "run_scrape", finished_scrape)
+    deps = world()
+    assert "skipped" not in automation.step_scrape(deps)
+    assert "skipped" not in automation.step_scrape(deps)
+    assert automation.step_scrape(deps)["skipped"] == "LinkedIn was already scraped 2 time(s) today (max 2)"
+    assert client.post("/scrape", json={}).status_code == 409  # the button too
+    session.expire_all()
+    automation.set_state(session, automation.LINKEDIN_RUNS, "2000-01-01:2")  # yesterday's count
+    assert automation.linkedin_runs_today(session) == 0
+
+
+def test_unusual_traffic_pauses_linkedin_for_48_hours_and_warns(world, session, monkeypatch, notifications):
+    def run_scrape(searches, sleep=None):
+        automation.scraper.status.unusual_traffic = True
+        automation.scraper.status.running = False
+
+    monkeypatch.setattr(automation.scraper, "run_scrape", run_scrape)
+    deps = world()
+    automation.step_scrape(deps)
+    session.expire_all()
+    until = datetime.fromisoformat(automation.get_state(session, automation.SCRAPE_PAUSED_UNTIL))
+    assert timedelta(hours=47.9) < until - datetime.now(UTC) <= timedelta(hours=48)
+    assert notifications[-1][0] == "LinkedIn scraping stopped for 48 hours"
+    assert automation.step_scrape(deps)["skipped"].startswith("scraping is paused until")
+    # 48 hours later it starts again by itself
+    automation.set_state(
+        session, automation.SCRAPE_PAUSED_UNTIL, (datetime.now(UTC) - timedelta(minutes=1)).isoformat()
+    )
+    assert automation.linkedin_block_reason(session) is None
+    assert automation.get_state(session, automation.SCRAPE_PAUSED) is None

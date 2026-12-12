@@ -13,11 +13,9 @@ DATA_DIR = BACKEND_DIR / "data"
 # Tests set JOB_AGENT_ENV_FILE="" so they NEVER read your real .env (keys, filters...).
 _ENV_FILE = os.environ.get("JOB_AGENT_ENV_FILE", str(BACKEND_DIR / ".env")) or None
 
-DEFAULT_SEARCHES = (
-    "react hiring,node.js hiring,mern hiring,full stack developer hiring,"
-    "frontend developer hiring,django hiring,javascript developer hiring,"
-    "python developer hiring,vue hiring"
-)
+# Only 4 LinkedIn searches: fewer searches = less LinkedIn traffic = less risk for the account.
+DEFAULT_SEARCHES = "react hiring,mern hiring,full stack developer hiring,node.js hiring"
+MAX_LINKEDIN_SEARCHES = 4
 
 
 def _split(value: str) -> list[str]:
@@ -105,9 +103,13 @@ class Settings(BaseSettings):
     AUTO_SEND: bool = False
     RUN_SCHEDULER: bool = True  # tests turn this off
     SCHEDULE_HOURS: float = Field(default=2, ge=0.25, le=24)  # draft, check replies, send
-    # LinkedIn throttles frequent scraping: it has its own, slower schedule plus a random delay.
-    SCRAPE_EVERY_HOURS: float = Field(default=4, ge=0.5, le=48)
-    SCRAPE_DELAY_MAX_MINUTES: int = Field(default=30, ge=0, le=180)
+    # LinkedIn safety: at most 2 scrapes a day, at random times between these hours (local time),
+    # at least LINKEDIN_MIN_GAP_HOURS apart. "Unusual traffic" -> no LinkedIn for 48 hours.
+    LINKEDIN_SCRAPES_PER_DAY: int = Field(default=2, ge=0, le=2)
+    LINKEDIN_START_HOUR: int = Field(default=9, ge=0, le=23)
+    LINKEDIN_END_HOUR: int = Field(default=21, ge=1, le=24)
+    LINKEDIN_MIN_GAP_HOURS: float = Field(default=4, ge=0, le=12)
+    UNUSUAL_TRAFFIC_PAUSE_HOURS: int = Field(default=48, ge=1, le=24 * 14)
     MAX_DRAFTS_PER_RUN: int = Field(default=20, ge=0, le=200)  # caps AI cost per run
     MIN_REVIEW_SCORE: int = Field(default=8, ge=1, le=10)  # reviewer score needed to auto-send
     MAX_BOUNCE_RATE: float = Field(default=0.05, ge=0, le=1)  # above this (24 h): stop sending
@@ -139,7 +141,7 @@ class Settings(BaseSettings):
 
     @property
     def searches(self) -> list[str]:
-        return _split(self.SCRAPE_SEARCHES)
+        return _split(self.SCRAPE_SEARCHES)[:MAX_LINKEDIN_SEARCHES]
 
     @property
     def writer_models(self) -> list[str]:

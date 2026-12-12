@@ -17,6 +17,7 @@ import {
   resumeAutomation,
   runAutomationNow,
   setAutomationEnabled,
+  setLinkedInEnabled,
   startDraftBatch,
   startScrape,
   startSending,
@@ -91,6 +92,7 @@ export default function Dashboard() {
         auto={auto}
         busy={busy}
         onToggle={(on) => run("toggle", () => setAutomationEnabled(on))}
+        onLinkedIn={(on) => run("linkedin", () => setLinkedInEnabled(on))}
         onRunNow={() => run("runnow", runAutomationNow)}
         onResume={(what) => run(`resume-${what}`, () => resumeAutomation(what))}
       />

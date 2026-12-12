@@ -50,8 +50,8 @@ CoverageCheck = Callable[[list[dict]], list[bool]]
 PAGE_TIMEOUT_MS = 30_000  # same 30 s default as the old code
 PAGE_SETTLE_SECONDS = 3  # check_login: LinkedIn may redirect a logged-out visitor after loading
 SCROLL_PIXELS = 1200
-SCROLL_PAUSE_SECONDS = (2, 5)  # gentle: a random pause between scrolls
-SEARCH_PAUSE_SECONDS = (20, 60)  # gentle: a random pause between searches
+SCROLL_PAUSE_SECONDS = (4, 10)  # gentle: a random pause between scrolls
+SEARCH_PAUSE_SECONDS = (90, 240)  # gentle: a random 1.5-4 minute pause between searches
 IDLE_SECONDS = 30  # stop a search when nothing new appeared for this long
 MAX_ERROR_CHARS = 500
 
@@ -151,6 +151,19 @@ SCROLL_JS = """
 """
 
 
+# LinkedIn's own words when it thinks the account is a bot: stop at once, don't push on.
+UNUSUAL_TRAFFIC_RE = re.compile(
+    r"unusual (?:search )?(?:traffic|activity)|too many requests|"
+    r"reached the (?:weekly |monthly )?(?:commercial use |search )limit",
+    re.IGNORECASE,
+)
+PAGE_TEXT_JS = "() => ((document.body && document.body.innerText) || '').slice(0, 20000)"
+
+
+class UnusualTrafficError(Exception):
+    """LinkedIn said it saw unusual (search) traffic from this account."""
+
+
 class LoggedOutError(Exception):
     """LinkedIn sent us to a login / checkpoint page."""
 
@@ -178,6 +191,7 @@ class ScrapeStatus:
     duplicates: int = 0
     error: str | None = None
     blocked: bool = False  # LinkedIn showed a login / captcha page: the scheduler pauses scraping
+    unusual_traffic: bool = False  # LinkedIn warned about unusual traffic: paused for 48 hours
     started_at: datetime | None = None
     finished_at: datetime | None = None
 
@@ -352,7 +366,8 @@ def _fill_job(job: Job, raw: RawPost, result: FilterResult) -> None:
 # ---------- browser ----------
 
 # The old extractor's BrowserManager.setup() launch arguments, minus three unsafe ones:
-# --no-sandbox (turns off Chrome's security sandbox),
+# --no-sandbox (turns off Chrome's security sandbox; Playwright would add it by default,
+#   so chromium_sandbox=True below keeps the sandbox ON),
 # --disable-blink-features=AutomationControlled (hides automation from the website) and
 # --disable-features=IsolateOrigins,site-per-process (turns off site isolation, which keeps
 # one website from reading another website's data in memory).
@@ -392,6 +407,7 @@ def open_browser(playwright: "Playwright") -> "BrowserContext":
             user_data_dir=profile,
             channel="chrome",
             headless=False,
+            chromium_sandbox=True,  # never --no-sandbox
             args=OLD_LAUNCH_ARGS,
             viewport=OLD_VIEWPORT,
         )
@@ -399,6 +415,7 @@ def open_browser(playwright: "Playwright") -> "BrowserContext":
         context = playwright.chromium.launch_persistent_context(
             user_data_dir=profile,
             headless=False,
+            chromium_sandbox=True,  # never --no-sandbox
             viewport=CHROMIUM_VIEWPORT,
         )
     context.set_default_timeout(PAGE_TIMEOUT_MS)
@@ -421,6 +438,16 @@ class SearchResult:
     # Why scrolling ended: "covered" (reached posts an earlier run already read), "idle"
     # (nothing new for IDLE_SECONDS) or "time" (MAX_MINUTES_PER_SEARCH).
     stopped: str
+
+
+def _unusual_traffic_check(page: "Page") -> None:
+    """Raise UnusualTrafficError if the page shows LinkedIn's "unusual traffic" warning."""
+    try:
+        text = _run_js(page, PAGE_TEXT_JS)
+    except PlaywrightError:
+        return  # can't read the page: the normal timeout handling takes over
+    if isinstance(text, str) and (found := UNUSUAL_TRAFFIC_RE.search(text)):
+        raise UnusualTrafficError(f"LinkedIn says: '{found.group(0)}'")
 
 
 def _logged_out_check(page: "Page") -> None:
@@ -468,7 +495,9 @@ def scrape_search(
         page.wait_for_selector(POSTS_SELECTOR, timeout=PAGE_TIMEOUT_MS)  # no fixed pause
     except PlaywrightTimeoutError:
         _logged_out_check(page)  # a login page has no posts: report that, not a timeout
+        _unusual_traffic_check(page)
         raise
+    _unusual_traffic_check(page)  # the warning can also show as a banner above some posts
     found: dict[str, dict] = {}
     covered_in_a_row = 0
     start = last_new = clock()
@@ -576,7 +605,7 @@ def run_scrape(searches: list[str], max_minutes: float | None = None, sleep: Sle
                 for i, term in enumerate(searches):
                     try:
                         _run_one_search(page, term, max_seconds, sleep)
-                    except LoggedOutError:
+                    except (LoggedOutError, UnusualTrafficError):
                         raise  # no point trying the other searches
                     except PlaywrightTimeoutError as exc:  # slow, throttled or frozen page
                         timeouts += 1
@@ -605,6 +634,10 @@ def run_scrape(searches: list[str], max_minutes: float | None = None, sleep: Sle
         log.warning("Scrape stopped: %s", exc)
         status.blocked = True
         status.error = str(exc)
+    except UnusualTrafficError as exc:
+        log.warning("Scrape stopped: %s", exc)
+        status.unusual_traffic = True
+        status.error = f"LinkedIn detected unusual traffic ({exc}). Scraping stopped."
     except BrowserClosedError as exc:
         log.warning("Scrape stopped: %s", exc)
         status.error = str(exc)

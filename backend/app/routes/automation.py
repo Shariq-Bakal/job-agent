@@ -22,6 +22,13 @@ def set_enabled(body: EnableRequest, session: Session = Depends(db.get_session))
     return automation.get_status(session)
 
 
+@router.post("/linkedin", response_model=AutomationOut)
+def set_linkedin(body: EnableRequest, session: Session = Depends(db.get_session)) -> dict:
+    """The LinkedIn scraping switch (separate from Automatic mode)."""
+    automation.set_linkedin_enabled(body.enabled)
+    return automation.get_status(session)
+
+
 @router.post("/run-now", response_model=RunStarted, status_code=status.HTTP_202_ACCEPTED)
 def run_now() -> RunStarted:
     """Start one full cycle now, in the background."""

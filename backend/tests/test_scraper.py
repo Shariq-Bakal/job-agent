@@ -1,6 +1,7 @@
 """Scraper tests. No real browser: Playwright's page is a fake object."""
 
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -183,7 +184,9 @@ def test_run_scrape_saves_jobs_and_updates_status(monkeypatch, engine):
     s = scraper.get_status()
     assert s["running"] is False and s["error"] is None
     assert s["searches_done"] == 2 and s["jobs_created"] == 1 and s["rejected"] == 1
-    assert any(20 <= x <= 60 for x in sleeps)  # waited between the 2 searches
+    low, high = scraper.SEARCH_PAUSE_SECONDS
+    assert (low, high) == (90, 240)  # longer pauses: 1.5 to 4 minutes
+    assert any(low <= x <= high for x in sleeps)  # waited between the 2 searches
     context.close.assert_called_once()
 
 
@@ -404,7 +407,7 @@ def test_scrape_search_waits_for_posts_instead_of_a_fixed_pause():
     page = fake_page([[GOOD]])
     scraper.scrape_search(page, "x", 600, sleep=lambda s: (sleeps.append(s), clock.sleep(s)), clock=clock)
     page.wait_for_selector.assert_called_once_with(scraper.POSTS_SELECTOR, timeout=scraper.PAGE_TIMEOUT_MS)
-    assert all(2 <= s <= 5 for s in sleeps)  # only the human-like pauses between scrolls are left
+    assert all(4 <= s <= 10 for s in sleeps)  # only the human-like pauses between scrolls are left
 
 
 def test_no_posts_within_30_seconds_is_a_timeout():
@@ -468,7 +471,7 @@ def test_search_budget_shrinks_the_last_timeout():
     with pytest.raises(PlaywrightTimeoutError, match="longer than 4 minutes"):
         # the scroll time limit (10 min) is longer than the 4-minute budget
         scraper.scrape_search(page, "x", max_seconds=600, idle_seconds=600, sleep=clock.sleep, clock=clock)
-    assert clock.t <= scraper.MAX_SEARCH_SECONDS + 5
+    assert clock.t <= scraper.MAX_SEARCH_SECONDS + scraper.SCROLL_PAUSE_SECONDS[1]  # at most one last pause
     assert min(timeouts) < scraper.JS_TIMEOUT_MS  # near the end, a call gets only the time left
 
 
@@ -614,3 +617,58 @@ def test_jobs_are_tagged_from_their_post_but_not_rejected(session):
     scraper.save_posts(session, [post])
     [job] = session.exec(select(Job)).all()
     assert job.status == JobStatus.new and job.tags == "bond, stipend, training"
+
+
+# ---------- LinkedIn safety ----------
+
+
+def test_unusual_traffic_page_stops_the_search(monkeypatch):
+    page = fake_page([[GOOD]])
+    page.wait_for_selector.side_effect = PlaywrightTimeoutError("no posts")
+    real = page.wait_for_function.side_effect
+
+    def text(expression, arg=None, timeout=None):
+        if scraper.PAGE_TEXT_JS in expression:
+            handle = MagicMock()
+            handle.json_value.return_value = {
+                "value": "We've detected unusual search traffic from your account"
+            }
+            return handle
+        return real(expression, arg, timeout)
+
+    page.wait_for_function.side_effect = text
+    with pytest.raises(scraper.UnusualTrafficError, match="unusual search traffic"):
+        scraper.scrape_search(page, "x", 600, sleep=lambda s: None, clock=FakeClock())
+
+
+def test_run_scrape_stops_on_unusual_traffic_and_reports_it(monkeypatch, engine):
+    page = fake_page([[GOOD]], url="https://www.linkedin.com/feed/")
+    mock_playwright(monkeypatch, page)
+
+    def unusual(*args, **kwargs):
+        raise scraper.UnusualTrafficError("LinkedIn says: 'unusual traffic'")
+
+    monkeypatch.setattr(scraper, "scrape_search", unusual)
+    assert scraper.try_start(4)
+    scraper.run_scrape(["react hiring", "mern hiring"], sleep=lambda s: None)
+    s = scraper.get_status()
+    assert s["unusual_traffic"] is True and s["running"] is False and s["searches_done"] == 0
+
+
+def test_chrome_runs_with_its_sandbox_on(monkeypatch):
+    chromium = MagicMock()
+    monkeypatch.setattr(scraper, "chrome_installed", lambda: True)
+    for mode in ("chrome_profile", "chromium"):
+        monkeypatch.setattr(scraper.settings, "BROWSER_MODE", mode)
+        scraper.open_browser(SimpleNamespace(chromium=chromium))
+        kwargs = chromium.launch_persistent_context.call_args.kwargs
+        assert kwargs["chromium_sandbox"] is True  # Playwright would otherwise add --no-sandbox
+        assert "--no-sandbox" not in kwargs.get("args", [])
+
+
+def test_only_4_linkedin_searches():
+    from app.config import DEFAULT_SEARCHES, Settings
+
+    assert DEFAULT_SEARCHES == "react hiring,mern hiring,full stack developer hiring,node.js hiring"
+    many = Settings(SCRAPE_SEARCHES="a,b,c,d,e,f")
+    assert many.searches == ["a", "b", "c", "d"]  # never more than 4, even if .env lists more

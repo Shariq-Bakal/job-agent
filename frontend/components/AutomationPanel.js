@@ -10,7 +10,7 @@ export function formatTime(value) {
   return new Date(iso).toLocaleString();
 }
 
-export default function AutomationPanel({ auto, busy, onToggle, onRunNow, onResume }) {
+export default function AutomationPanel({ auto, busy, onToggle, onLinkedIn, onRunNow, onResume }) {
   if (!auto) return null;
   const last = auto.runs[0];
   return (
@@ -26,6 +26,22 @@ export default function AutomationPanel({ auto, busy, onToggle, onRunNow, onResu
             onChange={(e) => onToggle(e.target.checked)}
           />
           {auto.enabled ? `ON: every ${auto.interval_hours} h` : "OFF"}
+        </label>
+        <label
+          className="flex cursor-pointer items-center gap-2 text-sm"
+          title="Separate from Automatic mode. OFF = LinkedIn is never opened, not even by Run now."
+        >
+          <input
+            type="checkbox"
+            className="h-4 w-4"
+            checked={auto.linkedin_enabled}
+            disabled={busy === "linkedin"}
+            onChange={(e) => onLinkedIn(e.target.checked)}
+          />
+          LinkedIn scraping {auto.linkedin_enabled ? "ON" : "OFF"}
+          <span className="text-xs text-gray-500">
+            ({auto.linkedin_runs_today}/{auto.linkedin_scrapes_per_day} today)
+          </span>
         </label>
         <Button variant="plain" onClick={onRunNow} busy={busy === "runnow"} disabled={auto.running}>
           {auto.running ? "Running..." : "Run now"}
@@ -57,9 +73,15 @@ export default function AutomationPanel({ auto, busy, onToggle, onRunNow, onResu
           <span className="text-gray-500">Next run:</span>{" "}
           {auto.enabled ? formatTime(auto.next_run_at) : "off"}
         </div>
-        <div title={`LinkedIn is scraped every ${auto.scrape_interval_hours} h, plus a random delay`}>
-          <span className="text-gray-500">Next scrape:</span>{" "}
-          {auto.enabled ? formatTime(auto.next_scrape_at) : "off"}
+        <div title={`LinkedIn: at most ${auto.linkedin_scrapes_per_day} scrapes a day, at random times`}>
+          <span className="text-gray-500">Next LinkedIn scrape:</span>{" "}
+          {!auto.linkedin_enabled
+            ? "LinkedIn off"
+            : auto.enabled
+              ? auto.next_scrape_at
+                ? formatTime(auto.next_scrape_at)
+                : "none left today"
+              : "off"}
         </div>
         <div>
           <span className="text-gray-500">Last run:</span> {last ? formatTime(last.started_at) : "never"}

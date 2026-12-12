@@ -63,6 +63,8 @@ export const updateApplication = (id, changes) =>
 export const getAutomation = () => api("/automation");
 export const setAutomationEnabled = (enabled) =>
   api("/automation/enabled", { method: "POST", body: { enabled } });
+export const setLinkedInEnabled = (enabled) =>
+  api("/automation/linkedin", { method: "POST", body: { enabled } });
 export const runAutomationNow = () => api("/automation/run-now", { method: "POST" });
 export const resumeAutomation = (what) => api("/automation/resume", { method: "POST", body: { what } });
 

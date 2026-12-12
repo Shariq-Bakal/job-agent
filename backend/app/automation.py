@@ -9,24 +9,32 @@ Rules:
     simply tries again.
   - Safety pauses survive a restart (AppState table) and need YOU to click Resume:
       LinkedIn login/captcha page  -> scraping paused
+      LinkedIn "unusual traffic"   -> scraping paused for 48 hours (then it starts again)
       Gmail login refused          -> sending paused
-      bounce rate > MAX_BOUNCE_RATE in 24 h -> sending paused
+      too many bounces in 24 h     -> sending paused
+
+LinkedIn has its own safety rules: its own ON/OFF switch (separate from Automatic mode),
+at most LINKEDIN_SCRAPES_PER_DAY (2) scrapes a day at random times, planned each night.
 """
 
 import argparse
 import imaplib
+import itertools
 import json
 import logging
+import random
 import smtplib
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
+from datetime import time as clock_time
 from typing import Any
 
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 from sqlmodel import Session, func, select
 
@@ -36,8 +44,12 @@ from app.models import AppState, AutomationRun, EmailDraft, Job, JobStatus, RawP
 
 log = logging.getLogger(__name__)
 
-CYCLE_JOB, SCRAPE_JOB, SUMMARY_JOB = "cycle", "scrape", "daily_summary"
+CYCLE_JOB, SUMMARY_JOB, PLAN_JOB = "cycle", "daily_summary", "plan_linkedin"
+SCRAPE_JOB_PREFIX = "scrape-"  # scrape-1, scrape-2: today's random LinkedIn scrape times
 ENABLED, SCRAPE_PAUSED, SEND_PAUSED = "scheduler_enabled", "scrape_paused", "send_paused"
+LINKEDIN_ON = "linkedin_enabled"  # "false" = the Dashboard's LinkedIn switch is OFF
+SCRAPE_PAUSED_UNTIL = "scrape_paused_until"  # ISO time: the 48 h "unusual traffic" pause ends
+LINKEDIN_RUNS = "linkedin_runs"  # "2026-12-12:1" = scrapes started today (local date)
 SEND_RESUMED_AT = "send_resumed_at"  # bounces before I clicked Resume sending don't count again
 MISFIRE_GRACE_SECONDS = 600  # a cycle missed while the laptop slept still runs if <10 min late
 MAX_STEP_ERROR_CHARS = 300
@@ -141,17 +153,131 @@ def apply_gate(session: Session, job: Job, v2: EmailDraft, v1: EmailDraft | None
 # ---------- the steps of one cycle ----------
 
 
-def step_scrape(deps: Deps) -> StepResult:
-    """Scrape LinkedIn unless paused; pause scraping if LinkedIn shows a login/captcha page."""
+# ---------- LinkedIn safety ----------
+
+
+def _today() -> str:
+    return datetime.now().date().isoformat()  # local date: "2 a day" means your day
+
+
+def linkedin_runs_today(session: Session) -> int:
+    day, _, count = (get_state(session, LINKEDIN_RUNS) or "").partition(":")
+    return int(count) if day == _today() and count.isdigit() else 0
+
+
+def count_linkedin_run(session: Session) -> None:
+    set_state(session, LINKEDIN_RUNS, f"{_today()}:{linkedin_runs_today(session) + 1}")
+
+
+def linkedin_block_reason(session: Session) -> str | None:
+    """Why LinkedIn must NOT be scraped now, or None. Used by the scheduler, "Run now" and the
+    Dashboard's Start scraping button alike."""
+    states = get_states(session, [LINKEDIN_ON, SCRAPE_PAUSED, SCRAPE_PAUSED_UNTIL])
+    if states[LINKEDIN_ON] == "false":
+        return "LinkedIn scraping is switched OFF on the Dashboard"
+    if until := states[SCRAPE_PAUSED_UNTIL]:
+        end = datetime.fromisoformat(until)
+        if end > datetime.now(UTC):
+            local = end.astimezone().strftime("%a %d %b %H:%M")
+            return f"scraping is paused until {local}: {states[SCRAPE_PAUSED]}"
+        set_state(session, SCRAPE_PAUSED_UNTIL, None)  # the timed pause is over
+        set_state(session, SCRAPE_PAUSED, None)
+    elif states[SCRAPE_PAUSED]:
+        return f"scraping is paused: {states[SCRAPE_PAUSED]}"
+    done = linkedin_runs_today(session)
+    if done >= settings.LINKEDIN_SCRAPES_PER_DAY:
+        return f"LinkedIn was already scraped {done} time(s) today (max {settings.LINKEDIN_SCRAPES_PER_DAY})"
+    return None
+
+
+def start_linkedin_run(session: Session, searches: int) -> str | None:
+    """Check the rules and mark a scrape as started. Returns why not, or None if it may start."""
+    if reason := linkedin_block_reason(session):
+        return reason
+    if not scraper.try_start(searches):
+        return "a scrape is already running"
+    count_linkedin_run(session)
+    return None
+
+
+def pause_for_unusual_traffic(session: Session) -> None:
+    """LinkedIn warned about unusual traffic: no LinkedIn for 48 hours, and tell me (Telegram)."""
+    hours = settings.UNUSUAL_TRAFFIC_PAUSE_HOURS
+    until = datetime.now(UTC) + timedelta(hours=hours)
+    set_state(session, SCRAPE_PAUSED_UNTIL, until.isoformat())
+    pause(
+        session,
+        SCRAPE_PAUSED,
+        "LinkedIn detected unusual search traffic",
+        "LinkedIn scraping stopped for 48 hours",
+        f"No LinkedIn scraping until {until.astimezone().strftime('%a %d %b %H:%M')} "
+        f"({hours} h). Use LinkedIn normally in your own browser meanwhile; scraping starts again by itself",
+    )
+
+
+def set_linkedin_enabled(on: bool) -> None:
+    """The Dashboard's LinkedIn switch (separate from Automatic mode)."""
     with db.new_session() as session:
-        paused = get_state(session, SCRAPE_PAUSED)
-    if paused:
-        return {"skipped": f"scraping is paused: {paused}"}
-    if not scraper.try_start(len(settings.searches)):
-        return {"skipped": "a scrape is already running"}
+        set_state(session, LINKEDIN_ON, "true" if on else "false")
+    log.info("LinkedIn scraping switched %s", "ON" if on else "OFF")
+
+
+def pick_scrape_times(day: date, rng: random.Random | None = None) -> list[datetime]:
+    """LINKEDIN_SCRAPES_PER_DAY random times between LINKEDIN_START_HOUR and LINKEDIN_END_HOUR
+    (local time), at least LINKEDIN_MIN_GAP_HOURS apart."""
+    rng = rng or random.Random()
+    count = settings.LINKEDIN_SCRAPES_PER_DAY
+    start = datetime.combine(day, clock_time(settings.LINKEDIN_START_HOUR)).astimezone()
+    window = max(0.0, (settings.LINKEDIN_END_HOUR - settings.LINKEDIN_START_HOUR) * 3600.0)
+    gap = settings.LINKEDIN_MIN_GAP_HOURS * 3600
+    if count == 0 or window == 0:
+        return []
+    if count > 1 and gap * (count - 1) > window:
+        gap = window / count  # the window is too small for the gap: spread them out instead
+    for _ in range(200):
+        seconds = sorted(rng.uniform(0, window) for _ in range(count))
+        if all(b - a >= gap for a, b in itertools.pairwise(seconds)):
+            break
+    else:
+        seconds = [i * window / count for i in range(count)]
+    return [start + timedelta(seconds=round(x)) for x in seconds]
+
+
+def plan_linkedin_day(rng: random.Random | None = None) -> list[datetime]:
+    """Schedule today's LinkedIn scrapes at new random times (only those still ahead).
+    Runs when the backend starts and every night at 00:05."""
+    if scheduler is None:
+        return []
+    for job in scheduler.get_jobs():
+        if job.id.startswith(SCRAPE_JOB_PREFIX):
+            job.remove()
+    now = datetime.now().astimezone()
+    times = [t for t in pick_scrape_times(now.date(), rng) if t > now]
+    with db.new_session() as session:
+        on = get_state(session, ENABLED) == "true"
+    for i, when in enumerate(times, 1):
+        job = scheduler.add_job(_scheduled_scrape, DateTrigger(run_date=when), id=f"{SCRAPE_JOB_PREFIX}{i}")
+        if not on:
+            job.pause()
+    log.info(
+        "LinkedIn scrapes planned today: %s", ", ".join(t.strftime("%H:%M") for t in times) or "none left"
+    )
+    return times
+
+
+def step_scrape(deps: Deps) -> StepResult:
+    """Scrape LinkedIn if the LinkedIn rules allow it; pause scraping if LinkedIn shows a
+    login/captcha page (until Resume) or an "unusual traffic" warning (48 hours)."""
+    with db.new_session() as session:
+        why_not = start_linkedin_run(session, len(settings.searches))
+    if why_not:
+        return {"skipped": why_not}
     scraper.run_scrape(settings.searches, sleep=deps.scrape_sleep)
     s = scraper.status
-    if s.blocked:
+    if s.unusual_traffic:
+        with db.new_session() as session:
+            pause_for_unusual_traffic(session)
+    elif s.blocked:
         with db.new_session() as session:
             pause(
                 session,
@@ -306,7 +432,7 @@ def check_bounce_rate(session: Session) -> bool:
 
 
 STEPS = [("scrape", step_scrape), ("draft", step_draft), ("replies", step_replies), ("send", step_send)]
-SCRAPE_STEPS = STEPS[:1]  # every SCRAPE_EVERY_HOURS + a random delay
+SCRAPE_STEPS = STEPS[:1]  # LINKEDIN_SCRAPES_PER_DAY times a day, at random times
 CYCLE_STEPS = STEPS[1:]  # every SCHEDULE_HOURS; "Run now" runs all of STEPS
 
 
@@ -423,14 +549,12 @@ def start_scheduler() -> None:
         job_defaults={"coalesce": True, "max_instances": 1, "misfire_grace_time": MISFIRE_GRACE_SECONDS}
     )
     scheduler.add_job(_scheduled_cycle, IntervalTrigger(hours=settings.SCHEDULE_HOURS), id=CYCLE_JOB)
-    scrape_every = IntervalTrigger(
-        hours=settings.SCRAPE_EVERY_HOURS, jitter=settings.SCRAPE_DELAY_MAX_MINUTES * 60
-    )  # jitter = a random 0..N s added to each run time
-    scheduler.add_job(_scheduled_scrape, scrape_every, id=SCRAPE_JOB)
     scheduler.add_job(daily_summary, CronTrigger(hour=settings.DAILY_SUMMARY_HOUR, minute=0), id=SUMMARY_JOB)
+    scheduler.add_job(plan_linkedin_day, CronTrigger(hour=0, minute=5), id=PLAN_JOB)  # new random times
     scheduler.start()
     with db.new_session() as session:
         _apply_switch(get_state(session, ENABLED) == "true")
+    plan_linkedin_day()
 
 
 def stop_scheduler() -> None:
@@ -443,8 +567,8 @@ def _apply_switch(on: bool) -> None:
     """Pause or resume the scheduled jobs."""
     if scheduler is None:
         return
-    for job_id in (CYCLE_JOB, SCRAPE_JOB, SUMMARY_JOB):
-        (scheduler.resume_job if on else scheduler.pause_job)(job_id)
+    for job in scheduler.get_jobs():  # the cycle, the summary, the planner and today's scrapes
+        (job.resume if on else job.pause)()
 
 
 def set_enabled(on: bool) -> None:
@@ -459,6 +583,8 @@ def resume(what: str) -> None:
     """Clear a safety pause: what = 'scrape' or 'send'."""
     with db.new_session() as session:
         set_state(session, SCRAPE_PAUSED if what == "scrape" else SEND_PAUSED, None)
+        if what == "scrape":
+            set_state(session, SCRAPE_PAUSED_UNTIL, None)
         if what == "send":  # the bounces I just looked at must not pause sending again
             set_state(session, SEND_RESUMED_AT, datetime.now(UTC).isoformat())
 
@@ -476,21 +602,32 @@ def _next_run(job_id: str) -> datetime | None:
     return job.next_run_time if job else None
 
 
+def next_scrape_at() -> datetime | None:
+    """The next of today's planned LinkedIn scrapes (None if none is left or all are paused)."""
+    if scheduler is None:
+        return None
+    times = [j.next_run_time for j in scheduler.get_jobs() if j.id.startswith(SCRAPE_JOB_PREFIX)]
+    return min((t for t in times if t), default=None)
+
+
 def get_status(session: Session) -> dict[str, Any]:
     """Everything the Dashboard's Automation card shows."""
     runs = session.exec(
         select(AutomationRun).order_by(AutomationRun.id.desc()).limit(RECENT_RUNS_SHOWN)
     ).all()
-    states = get_states(session, [ENABLED, SCRAPE_PAUSED, SEND_PAUSED])
+    states = get_states(session, [ENABLED, SCRAPE_PAUSED, SEND_PAUSED, LINKEDIN_ON, SCRAPE_PAUSED_UNTIL])
     return {
         "enabled": states[ENABLED] == "true",
         "running": _cycle_lock.locked() or _scrape_run_lock.locked(),
         "scheduler_started": bool(scheduler and scheduler.running),
         "next_run_at": _next_run(CYCLE_JOB),
-        "next_scrape_at": _next_run(SCRAPE_JOB),
+        "next_scrape_at": next_scrape_at(),
         "next_summary_at": _next_run(SUMMARY_JOB),
         "interval_hours": settings.SCHEDULE_HOURS,
-        "scrape_interval_hours": settings.SCRAPE_EVERY_HOURS,
+        "linkedin_enabled": states[LINKEDIN_ON] != "false",
+        "linkedin_scrapes_per_day": settings.LINKEDIN_SCRAPES_PER_DAY,
+        "linkedin_runs_today": linkedin_runs_today(session),
+        "scrape_paused_until": states[SCRAPE_PAUSED_UNTIL],
         "auto_send": settings.AUTO_SEND,
         "dry_run": settings.DRY_RUN,
         "scrape_paused": states[SCRAPE_PAUSED],

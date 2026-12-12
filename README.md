@@ -157,7 +157,7 @@ An empty value (`KEY=`) means "use the default". Relative paths are relative to 
 | `ALLOWED_LOCATIONS` | `remote,work from home,wfh,srinagar,jammu,kashmir,j&k,bangalore,bengaluru,blr,hyderabad,hyd,secunderabad` | A post naming one of these is OK. A post naming another city without one of these is rejected. Empty = allow all. |
 | `MY_STACK` | `MERN, React, Node.js, Full Stack, Frontend, Backend, Python, Django, Vue, JavaScript` | Told to the AI relevance check |
 | **Scraping** | | |
-| `SCRAPE_SEARCHES` | 9 searches | Comma list of LinkedIn search terms |
+| `SCRAPE_SEARCHES` | 4 searches | react, mern, full stack, node (never more than 4 are used) |
 | `MAX_MINUTES_PER_SEARCH` | `2` | Scrolling per search; stops earlier after 30 s with nothing new, or once it reaches posts the last run already read. A frozen page never holds a search longer than 4 min, and 3 timeouts in one run stop that run with a warning |
 | `BROWSER_MODE` | `chrome_profile` | `chrome_profile` = installed Chrome + `CHROME_PROFILE_DIR`; `chromium` = Playwright Chromium + `BROWSER_PROFILE_DIR` |
 | `CHROME_PROFILE_DIR` | `data/chrome_profile` | Chrome profile (keeps the LinkedIn login) |
@@ -166,8 +166,10 @@ An empty value (`KEY=`) means "use the default". Relative paths are relative to 
 | `RUN_SCHEDULER` | `true` | Start the scheduler with the backend (it still waits for the Dashboard switch) |
 | `AUTO_SEND` | `false` | Let automatic mode send drafts that pass every check |
 | `SCHEDULE_HOURS` | `2` | How often a cycle runs (draft, check replies, send) |
-| `SCRAPE_EVERY_HOURS` | `4` | How often LinkedIn is scraped (it throttles frequent scraping) |
-| `SCRAPE_DELAY_MAX_MINUTES` | `30` | A random 0 to N minutes added to each scrape time |
+| `LINKEDIN_SCRAPES_PER_DAY` | `2` | LinkedIn scrapes a day at most (2 is also the upper limit) |
+| `LINKEDIN_START_HOUR`, `LINKEDIN_END_HOUR` | `9`, `21` | The random scrape times fall between these hours |
+| `LINKEDIN_MIN_GAP_HOURS` | `4` | At least this long between the two scrapes |
+| `UNUSUAL_TRAFFIC_PAUSE_HOURS` | `48` | LinkedIn says "unusual traffic" → no LinkedIn for this long |
 | `MAX_DRAFTS_PER_RUN` | `20` | AI drafts per cycle (caps AI cost) |
 | `MIN_REVIEW_SCORE` | `8` | Reviewer score needed to auto-send |
 | `MAX_BOUNCE_RATE` | `0.05` | Above 5 % bounces in 24 h, sending pauses |
@@ -181,9 +183,14 @@ An empty value (`KEY=`) means "use the default". Relative paths are relative to 
 ## Automatic mode
 
 Turn it on with the switch on the Dashboard (it starts **off**). Every `SCHEDULE_HOURS` it runs
-one cycle (draft, replies, send). LinkedIn is scraped on its own slower schedule: every
-`SCRAPE_EVERY_HOURS` plus a random 0 to `SCRAPE_DELAY_MAX_MINUTES` minutes. "Run now" runs
-everything at once, scraping included. From a terminal:
+one cycle (draft, replies, send). "Run now" runs everything at once, scraping included.
+
+**LinkedIn safety.** LinkedIn has its own **LinkedIn scraping ON/OFF** switch on the Dashboard,
+separate from Automatic mode (OFF = LinkedIn is never opened, not by the schedule, "Run now" or
+the Start scraping button). At most 2 scrapes a day, at random times planned each night
+(between 9:00 and 21:00, at least 4 h apart), 4 searches, with 1.5-4 minute pauses between
+searches. If LinkedIn says "unusual traffic", scraping stops at once, pauses for 48 hours and
+you get a Telegram warning. Chrome always runs with its security sandbox on (no `--no-sandbox`). From a terminal:
 `cd backend && .venv/bin/python -m app.automation --run-once`.
 
 ```
