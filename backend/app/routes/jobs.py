@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import ColumnElement, or_
 from sqlalchemy.exc import IntegrityError
 from sqlmodel import Session, func, select
 
@@ -19,6 +20,13 @@ router = APIRouter(prefix="/jobs", tags=["jobs"])
 
 
 # ---------- helpers ----------
+
+
+def source_filter(value: str) -> ColumnElement[bool]:
+    names = [v.strip() for v in value.split(",") if v.strip()]
+    prefixes = [Job.source.startswith(n) for n in names if n.endswith(":")]
+    exact = [n for n in names if not n.endswith(":")]
+    return or_(Job.source.in_(exact), *prefixes)
 
 
 def get_job_or_404(session: Session, job_id: int) -> Job:
@@ -49,16 +57,21 @@ def list_jobs(
     limit: int = Query(default=20, ge=1, le=100),
     days: int | None = Query(default=None, ge=1, le=365),
     sort: Literal["newest", "score"] = "newest",
+    source: str | None = Query(default=None, max_length=200),
     session: Session = Depends(get_session),
 ) -> JobList:
     """One page of jobs, newest first, optionally of one status.
     days: only jobs posted (or, when the posted date is unknown, found) in the last N days.
-    Older jobs are only hidden, never deleted. sort=score: best match first (see app/scoring.py)."""
+    Older jobs are only hidden, never deleted. sort=score: best match first (see app/scoring.py).
+    source: "greenhouse,lever" = any of them; "alert:" (ends with ":") = every source starting with it."""
     query = select(Job)
     count_query = select(func.count()).select_from(Job)
     if status_ is not None:
         query = query.where(Job.status == status_)
         count_query = count_query.where(Job.status == status_)
+    if source:
+        by_source = source_filter(source)
+        query, count_query = query.where(by_source), count_query.where(by_source)
     if days is not None:
         recent = job_date() >= datetime.now(UTC) - timedelta(days=days)
         query = query.where(recent)

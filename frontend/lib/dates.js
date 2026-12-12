@@ -21,3 +21,9 @@ export function postedLabel(value, now = new Date()) {
   if (days < 14) return `${days} days ago`;
   return d.toLocaleDateString();
 }
+
+// A date and time in YOUR time zone ("—" if there is none).
+export function formatTime(value) {
+  const d = parseUtc(value);
+  return d ? d.toLocaleString() : "—";
+}

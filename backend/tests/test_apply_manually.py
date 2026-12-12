@@ -19,12 +19,11 @@ def website_job(session, role, technology=None, min_years=None, location="Remote
         technology=technology,
         min_years=min_years,
         location=location,
-        source="greenhouse",
         external_id=role,
         apply_url="https://x/" + role,
         status=JobStatus.apply_manually,
         posted_at=datetime.now(UTC) - timedelta(days=days_ago),
-        **kw,
+        **{"source": "greenhouse", **kw},
     )
     session.add(job)
     session.commit()
@@ -126,3 +125,15 @@ def test_cover_note_without_a_profile_is_a_clear_error(client, session, monkeypa
 def test_every_status_is_counted(client, session):
     assert set(client.get("/stats").json()["jobs_by_status"]) == {s.value for s in JobStatus}
     assert session.exec(select(Job)).all() == []
+
+
+def test_filter_by_source_or_source_family(client, session):
+    for source in ("greenhouse", "lever", "himalayas", "alert:naukri", "alert:wellfound"):
+        website_job(session, f"React Developer {source}", source=source)
+    ids = lambda source: sorted(  # noqa: E731
+        j["source"]
+        for j in client.get("/jobs", params={"status": "apply_manually", "source": source}).json()["items"]
+    )
+    assert ids("greenhouse,lever") == ["greenhouse", "lever"]
+    assert ids("alert:") == ["alert:naukri", "alert:wellfound"]
+    assert ids("himalayas") == ["himalayas"]

@@ -36,7 +36,10 @@ journalctl --user -u job-agent-backend --since "1 hour ago"   # older logs
 ## Notes
 
 - The backend runs **without** `--reload`: after changing Python code, run `scripts/service.sh restart`.
-  The frontend runs `npm run dev`, as start.sh did, so frontend changes show up by themselves.
+  The frontend runs in production mode (`npm run build` then `npm run start`): it uses far less
+  memory than `npm run dev`. The build runs at every start (about a minute), so after changing
+  frontend code also run `scripts/service.sh restart`.
+- After a change to the files in this folder, run `scripts/service.sh install` again (it copies them).
 - The installer writes the folder of your current `node` into the frontend service (systemd doesn't
   load nvm). After switching Node versions with nvm, run `scripts/service.sh install` again.
 - Services start at **login**. To start them at boot even without logging in:

@@ -1,150 +1,151 @@
-// The "Automatic mode" box on the Dashboard: on/off switch, Run now, next/last run,
-// safety pauses (with Resume buttons) and the latest notifications.
+// The "Automatic mode" card: on/off switches, Run now, next/last run, recent runs and
+// the latest notifications. The pause alerts are shown at the top of the Dashboard.
 import Button from "@/components/Button";
+import { Badge, Card } from "@/components/ui";
+import { formatTime } from "@/lib/dates";
 
-// SQLite gives times without a timezone, but they are UTC. Add "Z" so the browser
-// shows them in YOUR local time.
-export function formatTime(value) {
-  if (!value) return "—";
-  const iso = /Z|[+-]\d\d:?\d\d$/.test(value) ? value : `${value}Z`;
-  return new Date(iso).toLocaleString();
-}
-
-export default function AutomationPanel({ auto, busy, onToggle, onLinkedIn, onRunNow, onResume }) {
+export default function AutomationPanel({ auto, busy, onToggle, onLinkedIn, onRunNow }) {
   if (!auto) return null;
   const last = auto.runs[0];
+  const nextScrape = !auto.linkedin_enabled
+    ? "LinkedIn off"
+    : !auto.enabled
+      ? "off"
+      : auto.next_scrape_at
+        ? formatTime(auto.next_scrape_at)
+        : "none left today";
   return (
-    <div className="space-y-4 rounded-lg border border-gray-200 bg-white p-4 shadow-sm">
-      <div className="flex flex-wrap items-center gap-4">
-        <h2 className="font-semibold">Automatic mode</h2>
-        <label className="flex cursor-pointer items-center gap-2 text-sm">
-          <input
-            type="checkbox"
-            className="h-4 w-4"
-            checked={auto.enabled}
-            disabled={busy === "toggle"}
-            onChange={(e) => onToggle(e.target.checked)}
-          />
-          {auto.enabled ? `ON: every ${auto.interval_hours} h` : "OFF"}
-        </label>
-        <label
-          className="flex cursor-pointer items-center gap-2 text-sm"
-          title="Separate from Automatic mode. OFF = LinkedIn is never opened, not even by Run now."
-        >
-          <input
-            type="checkbox"
-            className="h-4 w-4"
-            checked={auto.linkedin_enabled}
-            disabled={busy === "linkedin"}
-            onChange={(e) => onLinkedIn(e.target.checked)}
-          />
-          LinkedIn scraping {auto.linkedin_enabled ? "ON" : "OFF"}
-          <span className="text-xs text-gray-500">
-            ({auto.linkedin_runs_today}/{auto.linkedin_scrapes_per_day} today)
-          </span>
-        </label>
+    <Card
+      title="Automatic mode"
+      action={
         <Button variant="plain" onClick={onRunNow} busy={busy === "runnow"} disabled={auto.running}>
           {auto.running ? "Running..." : "Run now"}
         </Button>
-        <span
-          className={`rounded px-2 py-0.5 text-xs font-medium ${
-            auto.auto_send ? "bg-green-100 text-green-800" : "bg-gray-100 text-gray-700"
-          }`}
-        >
-          AUTO_SEND {auto.auto_send ? "on" : "off"}
-        </span>
+      }
+    >
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
+        <Switch
+          label={auto.enabled ? `ON: every ${auto.interval_hours} h` : "Automatic mode OFF"}
+          checked={auto.enabled}
+          disabled={busy === "toggle"}
+          onChange={onToggle}
+        />
+        <Switch
+          label={`LinkedIn scraping ${auto.linkedin_enabled ? "ON" : "OFF"} (${auto.linkedin_runs_today}/${auto.linkedin_scrapes_per_day} today)`}
+          title="Separate from Automatic mode. OFF = LinkedIn is never opened, not even by Run now."
+          checked={auto.linkedin_enabled}
+          disabled={busy === "linkedin"}
+          onChange={onLinkedIn}
+        />
+        <Badge tone={auto.auto_send ? "green" : "grey"}>AUTO_SEND {auto.auto_send ? "on" : "off"}</Badge>
       </div>
 
-      <Paused
-        label="Scraping"
-        reason={auto.scrape_paused}
-        onResume={() => onResume("scrape")}
-        busy={busy === "resume-scrape"}
-      />
-      <Paused
-        label="Sending"
-        reason={auto.send_paused}
-        onResume={() => onResume("send")}
-        busy={busy === "resume-send"}
-      />
-
-      <div className="grid gap-1 text-sm md:grid-cols-4">
-        <div>
-          <span className="text-gray-500">Next run:</span>{" "}
-          {auto.enabled ? formatTime(auto.next_run_at) : "off"}
-        </div>
-        <div title={`LinkedIn: at most ${auto.linkedin_scrapes_per_day} scrapes a day, at random times`}>
-          <span className="text-gray-500">Next LinkedIn scrape:</span>{" "}
-          {!auto.linkedin_enabled
-            ? "LinkedIn off"
-            : auto.enabled
-              ? auto.next_scrape_at
-                ? formatTime(auto.next_scrape_at)
-                : "none left today"
-              : "off"}
-        </div>
-        <div>
-          <span className="text-gray-500">Last run:</span> {last ? formatTime(last.started_at) : "never"}
-        </div>
-        <div>
-          <span className="text-gray-500">Daily summary:</span>{" "}
-          {auto.enabled ? formatTime(auto.next_summary_at) : "off"}
-        </div>
-      </div>
+      <dl className="mt-4 grid gap-x-4 gap-y-2 text-sm sm:grid-cols-2 lg:grid-cols-4">
+        <Info label="Next run" value={auto.enabled ? formatTime(auto.next_run_at) : "off"} />
+        <Info label="Next LinkedIn scrape" value={nextScrape} />
+        <Info label="Last run" value={last ? formatTime(last.started_at) : "never"} />
+        <Info label="Daily summary" value={auto.enabled ? formatTime(auto.next_summary_at) : "off"} />
+      </dl>
 
       {auto.runs.length > 0 && (
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <thead className="text-gray-500">
-              <tr>
-                {["Started", "", "Scrape", "Draft", "Replies", "Send"].map((h) => (
-                  <th key={h} className="py-1 pr-3 font-medium">
-                    {h}
-                  </th>
+        <details className="mt-4 text-sm">
+          <summary className="cursor-pointer font-medium text-gray-700">Recent runs</summary>
+          <div className="mt-2 overflow-x-auto">
+            <table className="w-full min-w-[640px] text-left text-sm">
+              <thead className="text-gray-500">
+                <tr>
+                  {["Started", "Result", "Scrape", "Draft", "Replies", "Send"].map((h) => (
+                    <th key={h} scope="col" className="py-1 pr-3 font-medium">
+                      {h}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {auto.runs.map((run) => (
+                  <RunRow key={run.id} run={run} />
                 ))}
-              </tr>
-            </thead>
-            <tbody>
-              {auto.runs.map((run) => (
-                <RunRow key={run.id} run={run} />
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </tbody>
+            </table>
+          </div>
+        </details>
       )}
 
       {auto.notifications.length > 0 && (
-        <div className="text-sm">
-          <div className="mb-1 text-gray-500">Latest notifications</div>
-          {auto.notifications.slice(0, 5).map((n, i) => (
-            <div key={i} className="text-xs">
-              <span className="text-gray-400">{formatTime(n.at)}</span> <b>{n.title}</b>: {n.text}{" "}
-              <span className="text-gray-400">({n.channel})</span>
-            </div>
-          ))}
-        </div>
+        <details className="mt-2 text-sm">
+          <summary className="cursor-pointer font-medium text-gray-700">Latest notifications</summary>
+          <ul className="mt-2 space-y-1">
+            {auto.notifications.slice(0, 5).map((n, i) => (
+              <li key={i} className="text-xs">
+                <span className="text-gray-500">{formatTime(n.at)}</span> <b>{n.title}</b>: {n.text}{" "}
+                <span className="text-gray-400">({n.channel})</span>
+              </li>
+            ))}
+          </ul>
+        </details>
       )}
+    </Card>
+  );
+}
+
+function Switch({ label, checked, disabled, onChange, title }) {
+  return (
+    <label className="flex cursor-pointer items-center gap-2 text-sm" title={title}>
+      <input
+        type="checkbox"
+        role="switch"
+        className="h-4 w-4 accent-blue-600"
+        checked={checked}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+      {label}
+    </label>
+  );
+}
+
+function Info({ label, value }) {
+  return (
+    <div>
+      <dt className="text-gray-500">{label}</dt>
+      <dd className="font-medium text-gray-900">{value}</dd>
     </div>
   );
 }
 
-function Paused({ label, reason, onResume, busy }) {
-  if (!reason) return null;
-  return (
-    <div className="flex flex-wrap items-center gap-3 rounded border border-red-300 bg-red-50 p-2 text-sm text-red-800">
+// Red cards at the top of the Dashboard when scraping or sending was paused for safety.
+export function PausedAlerts({ auto, busy, onResume }) {
+  if (!auto) return null;
+  const paused = [
+    ["Scraping", "scrape", auto.scrape_paused],
+    ["Sending", "send", auto.send_paused],
+  ].filter(([, , reason]) => reason);
+  return paused.map(([label, what, reason]) => (
+    <div
+      key={what}
+      role="alert"
+      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-300 bg-red-50 p-3 text-sm text-red-800"
+    >
       <span>
         <b>{label} paused:</b> {reason}
       </span>
-      <Button variant="plain" onClick={onResume} busy={busy}>
+      <Button variant="plain" onClick={() => onResume(what)} busy={busy === `resume-${what}`}>
         Resume {label.toLowerCase()}
       </Button>
     </div>
-  );
+  ));
 }
 
 function RunRow({ run }) {
   const r = run.results || {};
-  const state = run.ok === null ? "⏳" : run.ok ? "✅" : "❌";
+  const state =
+    run.ok === null ? (
+      <Badge tone="amber">running</Badge>
+    ) : run.ok ? (
+      <Badge tone="green">ok</Badge>
+    ) : (
+      <Badge tone="red">failed</Badge>
+    );
   return (
     <>
       <tr className="border-t align-top">

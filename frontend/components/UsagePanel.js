@@ -1,13 +1,9 @@
 // "AI models & usage": each model's state (ok / exhausted until / gone / no key),
 // tokens used today per model, and the last 7 days.
-import { formatTime } from "@/components/AutomationPanel";
+import { Badge } from "@/components/ui";
+import { formatTime } from "@/lib/dates";
 
-const STATE_STYLE = {
-  ok: "bg-green-100 text-green-800",
-  exhausted: "bg-orange-100 text-orange-900",
-  gone: "bg-red-100 text-red-800",
-  "no key": "bg-gray-100 text-gray-500",
-};
+const STATE_TONE = { ok: "green", exhausted: "amber", gone: "red", "no key": "grey" };
 
 export default function UsagePanel({ usage }) {
   if (!usage) return null;
@@ -15,40 +11,38 @@ export default function UsagePanel({ usage }) {
   const label = (model) => model;
   const exhausted = usage.models.filter((m) => m.state === "exhausted" || m.state === "gone");
   return (
-    <div className="space-y-3 rounded-lg border border-gray-200 bg-white p-4 shadow-sm">
+    <div className="space-y-3 rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
       <h2 className="font-semibold">AI models & usage: {fmt(usage.today_total)} tokens today</h2>
       {exhausted.length > 0 && (
-        <p className="rounded bg-orange-50 p-2 text-sm text-orange-900">
+        <p className="rounded-lg bg-amber-50 p-2 text-sm text-amber-900">
           {exhausted.length} model(s) unavailable right now; the next model in the chain is used.
         </p>
       )}
-      <table className="w-full text-left text-sm">
-        <thead className="text-gray-500">
-          <tr>
-            {["Model (in chain order)", "Role", "State", "Until"].map((h) => (
-              <th key={h} className="py-1 pr-3 font-medium">
-                {h}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {usage.models.map((m) => (
-            <tr key={m.spec} className="border-t" title={m.reason || ""}>
-              <td className="py-1 pr-3 font-mono text-xs">{m.spec}</td>
-              <td className="py-1 pr-3">{m.roles.join(", ")}</td>
-              <td className="py-1 pr-3">
-                <span
-                  className={`rounded-full px-2 py-0.5 text-xs font-medium ${STATE_STYLE[m.state] || ""}`}
-                >
-                  {m.state}
-                </span>
-              </td>
-              <td className="py-1 pr-3 text-xs">{m.until ? formatTime(m.until) : ""}</td>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[520px] text-left text-sm">
+          <thead className="text-gray-500">
+            <tr>
+              {["Model (in chain order)", "Role", "State", "Until"].map((h) => (
+                <th key={h} className="py-1 pr-3 font-medium">
+                  {h}
+                </th>
+              ))}
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {usage.models.map((m) => (
+              <tr key={m.spec} className="border-t" title={m.reason || ""}>
+                <td className="py-1 pr-3 font-mono text-xs">{m.spec}</td>
+                <td className="py-1 pr-3">{m.roles.join(", ")}</td>
+                <td className="py-1 pr-3">
+                  <Badge tone={STATE_TONE[m.state] || "grey"}>{m.state}</Badge>
+                </td>
+                <td className="py-1 pr-3 text-xs">{m.until ? formatTime(m.until) : ""}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
       <div className="text-sm font-medium">Tokens today</div>
       {usage.today.length === 0 ? (
         <p className="text-sm text-gray-500">No AI calls today.</p>

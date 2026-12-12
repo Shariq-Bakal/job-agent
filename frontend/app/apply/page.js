@@ -1,71 +1,121 @@
 "use client";
 import Link from "next/link";
-import { useEffect, useState } from "react";
-import { ErrorBox, Loading } from "@/components/Feedback";
+import { useCallback, useEffect, useState } from "react";
+import Button from "@/components/Button";
+import { ErrorBox } from "@/components/Feedback";
+import JobTags from "@/components/JobTags";
 import Pagination from "@/components/Pagination";
-import { getManualJobs } from "@/lib/api";
+import { useToast } from "@/components/Toast";
+import { Badge, ChoiceGroup, EmptyState, PageHeader, Select, SkeletonList } from "@/components/ui";
+import { getCoverNote, getManualJobs, updateJob } from "@/lib/api";
 import { isToday, postedLabel } from "@/lib/dates";
+import { SOURCE_GROUPS, sourceName } from "@/lib/sources";
+import { scoreTone } from "@/lib/status";
 
-// Website jobs without a recruiter email: you apply on the site yourself.
-// Older jobs are only hidden by the filter, never deleted.
+// Website jobs without a recruiter email: you apply on the site yourself, then click
+// "I applied" (or "Skip"). Older jobs are only hidden by the filter, never deleted.
 const RANGES = [
-  { days: 1, label: "Last 24 hours" },
-  { days: 7, label: "7 days" },
-  { days: 14, label: "14 days" },
-  { days: null, label: "All" },
+  { value: 1, label: "Last 24 hours" },
+  { value: 7, label: "7 days" },
+  { value: 14, label: "14 days" },
+  { value: null, label: "All" },
+];
+const SORTS = [
+  { value: "newest", label: "Newest first" },
+  { value: "score", label: "Best match first" },
 ];
 const LIMIT = 20;
 
 export default function ApplyManuallyPage() {
   const [days, setDays] = useState(14);
+  const [sort, setSort] = useState("newest");
+  const [source, setSource] = useState("");
   const [page, setPage] = useState(1);
   const [result, setResult] = useState(null); // { key, data }
   const [error, setError] = useState(null);
-  const key = `${days}|${page}`;
+  const [hidden, setHidden] = useState(() => new Set()); // ids marked applied / skipped just now
+  const [reloadKey, setReloadKey] = useState(0);
+  const toast = useToast();
+  const key = `${days}|${sort}|${source}|${page}|${reloadKey}`;
 
   useEffect(() => {
     let cancelled = false;
-    getManualJobs(days, page, LIMIT)
-      .then((data) => !cancelled && (setResult({ key, data }), setError(null)))
+    getManualJobs(days, page, LIMIT, { sort, source })
+      .then((data) => {
+        if (cancelled) return;
+        setResult({ key, data });
+        setHidden(new Set());
+        setError(null);
+      })
       .catch((e) => !cancelled && setError(e.message));
     return () => {
       cancelled = true;
     };
-  }, [days, page, key]);
+  }, [days, sort, source, page, key]);
+
+  const choose = (setter) => (value) => {
+    setter(value);
+    setPage(1);
+  };
+
+  const hide = (id, on) =>
+    setHidden((old) => {
+      const next = new Set(old);
+      if (on) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+
+  // Optimistic: the job leaves the list at once; if the server says no, it comes back.
+  const mark = useCallback(
+    async (job, status) => {
+      hide(job.id, true);
+      setError(null);
+      try {
+        await updateJob(job.id, { status });
+        toast(status === "applied" ? "Marked as applied." : "Skipped.", {
+          label: "Undo",
+          onClick: () =>
+            updateJob(job.id, { status: "apply_manually" })
+              .then(() => hide(job.id, false))
+              .catch((e) => setError(e.message)),
+        });
+      } catch (e) {
+        hide(job.id, false);
+        setError(e.message);
+      }
+    },
+    [toast],
+  );
 
   const data = result?.data;
   const loading = !error && result?.key !== key;
+  const items = data?.items.filter((job) => !hidden.has(job.id)) || [];
 
   return (
     <div className="space-y-4">
-      <h1 className="text-2xl font-bold">Apply manually</h1>
-      <p className="text-sm text-gray-600">
-        Jobs from career pages, job boards and alert emails with no recruiter email. Newest posted first.
-      </p>
-      <div className="flex flex-wrap gap-2" role="group" aria-label="Posted within">
-        {RANGES.map((r) => (
-          <button
-            key={r.label}
-            onClick={() => {
-              setDays(r.days);
-              setPage(1);
-            }}
-            aria-pressed={days === r.days}
-            className={`rounded-full px-3 py-1 text-sm ${
-              days === r.days ? "bg-indigo-600 text-white" : "bg-white text-gray-700 hover:bg-gray-50"
-            }`}
-          >
-            {r.label}
-          </button>
-        ))}
+      <PageHeader title="Apply manually">
+        Jobs from career pages, job boards and alert emails with no recruiter email. Open the job, apply on
+        the website (copy the cover note if the form asks for one), then click <b>I applied</b>.
+      </PageHeader>
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <ChoiceGroup label="Posted within" options={RANGES} value={days} onChange={choose(setDays)} />
+        <div className="flex flex-wrap gap-3">
+          <Select label="From" value={source} onChange={choose(setSource)} options={SOURCE_GROUPS} />
+          <Select label="Sort" value={sort} onChange={choose(setSort)} options={SORTS} />
+        </div>
       </div>
-      <ErrorBox error={error} />
-      {loading && !data && <Loading />}
-      {data && data.items.length === 0 && <p className="py-6 text-gray-500">No jobs in this time range.</p>}
-      {data && data.items.length > 0 && (
-        <ul className="space-y-2">
-          {data.items.map((job) => (
-            <ManualJob key={job.id} job={job} />
+      <ErrorBox error={error} onRetry={() => setReloadKey((k) => k + 1)} />
+      {!data && loading && <SkeletonList rows={4} label="Loading jobs" />}
+      {data && items.length === 0 && (
+        <EmptyState title="Nothing to apply to here.">
+          {days ? "Try a longer time range or another source." : "New website jobs show up here."}
+        </EmptyState>
+      )}
+      {items.length > 0 && (
+        <ul className={`space-y-3 transition-opacity ${loading ? "opacity-60" : ""}`}>
+          {items.map((job) => (
+            <ManualJob key={job.id} job={job} onMark={mark} onError={setError} />
           ))}
         </ul>
       )}
@@ -74,38 +124,71 @@ export default function ApplyManuallyPage() {
   );
 }
 
-function ManualJob({ job }) {
+function ManualJob({ job, onMark, onError }) {
+  const [copied, setCopied] = useState(false);
+
+  async function copyNote() {
+    try {
+      const { text } = await getCoverNote(job.id);
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2500);
+    } catch (e) {
+      onError(e.message || "Could not copy the cover note");
+    }
+  }
+
   return (
-    <li className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-gray-200 bg-white p-3">
-      <div className="min-w-0">
-        <div className="flex flex-wrap items-center gap-2">
-          <Link href={`/jobs/${job.id}`} className="font-medium hover:underline">
-            {job.role || "Unknown role"}
-          </Link>
-          {job.posted_at && isToday(job.posted_at) && (
-            <span className="rounded-full bg-green-600 px-2 py-0.5 text-xs font-medium text-white">
-              New today
-            </span>
-          )}
-          {!job.posted_at && (
-            <span className="rounded-full bg-gray-200 px-2 py-0.5 text-xs text-gray-700">date unknown</span>
-          )}
+    <li className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <Link href={`/jobs/${job.id}`} className="font-semibold text-gray-900 hover:underline">
+              {job.role || "Unknown role"}
+            </Link>
+            {job.match_score != null && (
+              <Badge
+                tone={scoreTone(job.match_score)}
+                title="How well it matches your stack, years and places"
+              >
+                {job.match_score}% match
+              </Badge>
+            )}
+            {job.posted_at && isToday(job.posted_at) && <Badge tone="green">New today</Badge>}
+            {!job.posted_at && <Badge tone="grey">date unknown</Badge>}
+            <JobTags tags={job.tags} />
+          </div>
+          <p className="text-sm text-gray-600">
+            {job.company || "–"} · {job.location || "location not given"}
+          </p>
+          <p className="text-xs text-gray-500">
+            {sourceName(job.source)}
+            {job.posted_at && <> · posted {postedLabel(job.posted_at)}</>}
+            {job.technology && <> · {job.technology}</>}
+          </p>
         </div>
-        <div className="text-sm text-gray-600">
-          {job.company || "–"} · {job.location || "location not given"} · {job.source}
-          {job.posted_at && <> · posted {postedLabel(job.posted_at)}</>}
+        <div className="grid shrink-0 grid-cols-2 gap-2 sm:flex sm:flex-wrap">
+          {job.apply_url && (
+            <a
+              href={job.apply_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+            >
+              Open job ↗<span className="sr-only"> (opens in a new tab)</span>
+            </a>
+          )}
+          <Button variant="plain" onClick={copyNote}>
+            {copied ? "Copied ✓" : "Copy cover note"}
+          </Button>
+          <Button variant="success" onClick={() => onMark(job, "applied")}>
+            I applied
+          </Button>
+          <Button variant="plain" onClick={() => onMark(job, "skipped")}>
+            Skip
+          </Button>
         </div>
       </div>
-      {job.apply_url && (
-        <a
-          href={job.apply_url}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="rounded bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-indigo-700"
-        >
-          Open job ↗
-        </a>
-      )}
     </li>
   );
 }

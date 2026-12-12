@@ -1,19 +1,21 @@
 "use client";
 import { useEffect, useState } from "react";
-import { formatTime } from "@/components/AutomationPanel";
+import { formatTime } from "@/lib/dates";
 import Button from "@/components/Button";
-import { ErrorBox, Loading } from "@/components/Feedback";
+import { ErrorBox } from "@/components/Feedback";
 import Pagination from "@/components/Pagination";
+import { Badge, EmptyState, PageHeader, SkeletonList } from "@/components/ui";
 import { editReply, getReplies, sendReply } from "@/lib/api";
 
 const LIMIT = 20;
-const LABEL_COLORS = {
-  interview: "bg-orange-200 text-orange-900",
-  asks_question: "bg-cyan-100 text-cyan-800",
-  rejected: "bg-gray-200 text-gray-700",
-  auto_reply: "bg-gray-100 text-gray-500",
-  bounce: "bg-red-100 text-red-800",
-  unknown: "bg-yellow-100 text-yellow-900",
+// green = good news, amber = needs your answer, red = the address bounced, grey = nothing to do
+const LABEL_TONES = {
+  interview: "green",
+  asks_question: "amber",
+  unknown: "amber",
+  bounce: "red",
+  rejected: "grey",
+  auto_reply: "grey",
 };
 
 export default function RepliesPage() {
@@ -46,18 +48,21 @@ export default function RepliesPage() {
 
   return (
     <div className="space-y-4">
-      <h1 className="text-2xl font-bold">Replies from recruiters</h1>
-      <p className="text-sm text-gray-600">
+      <PageHeader title="Replies from recruiters">
         Found automatically in your Gmail inbox. For interviews and questions the AI writes an answer draft
         from your profile only. Nothing here is sent until you click Send.
-      </p>
+      </PageHeader>
       <ErrorBox error={error} onRetry={reload} />
       {loading && !data ? (
-        <Loading />
+        <SkeletonList rows={3} label="Loading replies" />
       ) : (
         data && (
           <div className={`space-y-4 ${loading ? "opacity-60" : ""}`}>
-            {data.items.length === 0 && <p className="py-6 text-gray-500">No replies yet.</p>}
+            {data.items.length === 0 && (
+              <EmptyState title="No replies yet.">
+                Answers from recruiters show up here by themselves.
+              </EmptyState>
+            )}
             {data.items.map((item) => (
               <ReplyCard
                 key={`${item.reply.id}-${item.reply.draft_status}`}
@@ -98,11 +103,9 @@ function ReplyCard({ item, onChanged, onError }) {
   }
 
   return (
-    <div className="space-y-3 rounded-lg border border-gray-200 bg-white p-4 shadow-sm">
+    <article className="space-y-3 rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
       <div className="flex flex-wrap items-center gap-3 text-sm">
-        <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${LABEL_COLORS[reply.label] || ""}`}>
-          {reply.label.replaceAll("_", " ")}
-        </span>
+        <Badge tone={LABEL_TONES[reply.label] || "grey"}>{reply.label.replaceAll("_", " ")}</Badge>
         <span className="font-mono">{reply.from_email}</span>
         <span className="text-gray-500">
           {item.role || ""}
@@ -112,7 +115,9 @@ function ReplyCard({ item, onChanged, onError }) {
       </div>
       <div>
         <div className="font-medium">{reply.subject}</div>
-        <pre className="mt-1 whitespace-pre-wrap rounded bg-gray-50 p-2 font-sans text-sm">{reply.body}</pre>
+        <pre className="mt-1 whitespace-pre-wrap rounded-lg bg-gray-50 p-2 font-sans text-sm">
+          {reply.body}
+        </pre>
       </div>
 
       {(reply.draft_body || ["interview", "asks_question", "unknown"].includes(reply.label)) && (
@@ -121,24 +126,26 @@ function ReplyCard({ item, onChanged, onError }) {
             Your answer{" "}
             {sent && <span className="text-green-700">(sent {formatTime(reply.answered_at)})</span>}
             {reply.draft_status === "dry_run" && (
-              <span className="text-yellow-700"> (dry run: not really sent)</span>
+              <span className="text-amber-700"> (dry run: not really sent)</span>
             )}
           </div>
           <input
-            className="w-full rounded border p-2 text-sm"
+            aria-label="Subject of your answer"
+            className="w-full rounded-lg border border-gray-300 p-2 text-sm"
             value={subject}
             disabled={sent}
             onChange={(e) => setSubject(e.target.value)}
           />
           <textarea
-            className="h-40 w-full rounded border p-2 font-mono text-sm"
+            aria-label="Your answer"
+            className="h-40 w-full rounded-lg border border-gray-300 p-2 font-sans text-sm"
             value={body}
             disabled={sent}
             onChange={(e) => setBody(e.target.value)}
             placeholder="Write your answer..."
           />
           {problems.length > 0 && (
-            <ul className="list-disc pl-5 text-sm text-orange-700">
+            <ul className="list-disc pl-5 text-sm text-amber-800">
               {problems.map((p, i) => (
                 <li key={i}>{p}</li>
               ))}
@@ -169,6 +176,6 @@ function ReplyCard({ item, onChanged, onError }) {
           )}
         </div>
       )}
-    </div>
+    </article>
   );
 }

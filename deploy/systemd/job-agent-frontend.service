@@ -10,8 +10,12 @@ WorkingDirectory=@APP_DIR@/frontend
 # systemd doesn't load nvm: the installer writes the folder of your current node here.
 Environment=PATH=@NODE_BIN@:/usr/local/bin:/usr/bin:/bin
 Environment=NEXT_TELEMETRY_DISABLED=1
-# Same as start.sh (npm run dev): code changes show up without a rebuild.
-ExecStart=@NODE_BIN@/npm run dev
+# Production mode: much less memory than "npm run dev". The build (about a minute) runs at
+# every start, so "scripts/service.sh restart" always serves the latest code.
+# The backend address comes from frontend/.env.local (NEXT_PUBLIC_API_URL), read by the build.
+ExecStartPre=@NODE_BIN@/npm run build
+ExecStart=@NODE_BIN@/npm run start -- --port 3000 --hostname 127.0.0.1
+TimeoutStartSec=300
 Restart=on-failure
 RestartSec=10
 

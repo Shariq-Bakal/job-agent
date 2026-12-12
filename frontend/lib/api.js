@@ -41,8 +41,12 @@ export const getStats = () => api("/stats");
 export const getSourceRuns = () => api("/sources/last-runs");
 export const getJobs = (status, page, limit = 20) =>
   api(`/jobs?page=${page}&limit=${limit}${status ? `&status=${status}` : ""}`);
-export const getManualJobs = (days, page, limit = 20) =>
-  api(`/jobs?status=apply_manually&page=${page}&limit=${limit}${days ? `&days=${days}` : ""}`);
+export const getManualJobs = (days, page, limit = 20, { sort = "newest", source = "" } = {}) =>
+  api(
+    `/jobs?status=apply_manually&page=${page}&limit=${limit}${days ? `&days=${days}` : ""}` +
+      `${sort !== "newest" ? `&sort=${sort}` : ""}${source ? `&source=${encodeURIComponent(source)}` : ""}`,
+  );
+export const getCoverNote = (id) => api(`/jobs/${id}/cover-note`);
 export const getJob = (id) => api(`/jobs/${id}`);
 export const updateJob = (id, changes) => api(`/jobs/${id}`, { method: "PATCH", body: changes });
 export const draftJob = (id) => api(`/jobs/${id}/draft`, { method: "POST" });

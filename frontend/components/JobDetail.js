@@ -3,14 +3,17 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import Button from "@/components/Button";
 import { DraftView, ReviewPanel } from "@/components/DraftPanel";
-import { ErrorBox, Loading } from "@/components/Feedback";
+import { ErrorBox } from "@/components/Feedback";
 import JobTags from "@/components/JobTags";
 import StatusBadge from "@/components/StatusBadge";
+import { Card, Skeleton } from "@/components/ui";
 import { approveJob, draftJob, editDraft, getJob, updateJob } from "@/lib/api";
+import { postedLabel } from "@/lib/dates";
+import { sourceName } from "@/lib/sources";
 
 const LOCKED = ["sent", "replied", "interview", "bounced"]; // already emailed: no more edits
 
-// The detail page UI. `id` comes from the server page in app/jobs/[id]/page.js.
+// The job page: the post on the left, the email on the right, the actions above both.
 export default function JobDetail({ id }) {
   const [detail, setDetail] = useState(null);
   const [subject, setSubject] = useState("");
@@ -40,7 +43,7 @@ export default function JobDetail({ id }) {
     load(); // state is only set inside the promise callbacks above
   }, [load]);
 
-  if (!detail && !error) return <Loading />;
+  if (!detail && !error) return <DetailSkeleton />;
   if (!detail) return <ErrorBox error={error} onRetry={load} />;
 
   const { job, raw_post: post, drafts } = detail;
@@ -49,18 +52,21 @@ export default function JobDetail({ id }) {
   const locked = LOCKED.includes(job.status);
   // The old scripts already emailed this recruiter: the backend refuses to draft it.
   const oldScript = job.reject_reason === "emailed by old script";
-  const dirty = v2 && (subject !== v2.subject || body !== v2.body);
+  const dirty = Boolean(v2) && (subject !== v2.subject || body !== v2.body);
 
-  // Wrap every action: one busy flag, one error box, reload afterwards.
-  async function act(name, action, message) {
+  // Optimistic: show the new status at once; put the old one back if the server says no.
+  async function changeStatus(name, newStatus, action, message) {
+    const before = detail;
     setBusy(name);
     setError(null);
     setNotice(null);
+    setDetail({ ...detail, job: { ...job, status: newStatus } });
     try {
       await action();
-      await load();
       setNotice(message);
+      await load();
     } catch (e) {
+      setDetail(before);
       setError(e.message);
     } finally {
       setBusy(null);
@@ -68,93 +74,100 @@ export default function JobDetail({ id }) {
   }
 
   async function save() {
-    const result = await editDraft(v2.id, subject, body);
-    return result.problems;
+    setBusy("save");
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await editDraft(v2.id, subject, body);
+      await load();
+      setProblems(result.problems);
+      setNotice("Saved.");
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function rerun() {
+    setBusy("rerun");
+    setError(null);
+    setNotice(null);
+    try {
+      await draftJob(id);
+      await load();
+      setNotice("AI pipeline finished.");
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(null);
+    }
   }
 
   return (
     <div className="space-y-4">
-      <Link href="/jobs" className="text-sm text-blue-600">
+      <Link href="/jobs" className="text-sm text-blue-700 hover:underline">
         ← All jobs
       </Link>
-      <div className="flex flex-wrap items-center gap-3">
-        <h1 className="text-2xl font-bold">{job.role || "Unknown role"}</h1>
-        <span className="text-gray-500">{job.company || ""}</span>
-        <StatusBadge status={job.status} />
-        <JobTags tags={job.tags} />
-        {job.email && <span className="font-mono text-sm">{job.email}</span>}
-        {job.source && <span className="text-xs text-gray-500">from {job.source}</span>}
-      </div>
-      {job.apply_url && (
-        <p className="text-sm">
-          <a
-            href={job.apply_url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-block rounded bg-indigo-600 px-3 py-1.5 font-medium text-white hover:bg-indigo-700"
-          >
-            Open the job and apply ↗
-          </a>
-          {job.status === "apply_manually" && (
-            <span className="ml-2 text-gray-600">No recruiter email in this post: apply on the website.</span>
-          )}
-        </p>
-      )}
-      {job.reject_reason && (
+      <header className="space-y-1">
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="text-2xl font-bold tracking-tight">{job.role || "Unknown role"}</h1>
+          <StatusBadge status={job.status} />
+          <JobTags tags={job.tags} />
+        </div>
         <p className="text-sm text-gray-600">
-          {job.status === "needs_review" ? "Not auto-sent because" : "Reject reason"}: {job.reject_reason}
+          {[
+            job.company,
+            job.location,
+            sourceName(job.source),
+            job.posted_at && `posted ${postedLabel(job.posted_at)}`,
+          ]
+            .filter(Boolean)
+            .join(" · ")}
         </p>
-      )}
-      <ErrorBox error={error} />
-      {notice && <p className="rounded bg-green-50 p-2 text-sm text-green-800">{notice}</p>}
+        {job.email && <p className="font-mono text-sm">{job.email}</p>}
+        {job.reject_reason && (
+          <p className="text-sm text-gray-600">
+            {job.status === "needs_review" ? "Not auto-sent because" : "Reason"}: {job.reject_reason}
+          </p>
+        )}
+      </header>
 
-      <div className="flex flex-wrap gap-2">
-        <Button
-          busy={busy === "save"}
-          disabled={!v2 || locked || !dirty}
-          onClick={async () => {
-            setBusy("save");
-            setError(null);
-            setNotice(null);
-            try {
-              const p = await save();
-              setProblems(p);
-              await load();
-              setProblems(p);
-              setNotice("Saved.");
-            } catch (e) {
-              setError(e.message);
-            } finally {
-              setBusy(null);
-            }
-          }}
-        >
-          Save
-        </Button>
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
         <Button
           variant="success"
           busy={busy === "approve"}
-          disabled={!v2 || locked || (job.status === "approved" && !dirty)}
+          disabled={!v2 || locked || Boolean(busy) || (job.status === "approved" && !dirty)}
           onClick={() =>
-            act(
+            changeStatus(
               "approve",
+              "approved",
               async () => {
-                if (dirty) await save();
+                if (dirty) await editDraft(v2.id, subject, body);
                 await approveJob(id);
               },
-              "Approved. It will be sent with the next 'Send approved'.",
+              "Approved. It will be sent with the next 'Send approved' (or the next automatic run).",
             )
           }
         >
           {dirty ? "Save & Approve" : "Approve"}
         </Button>
         <Button
+          variant="plain"
+          busy={busy === "save"}
+          disabled={!dirty || locked || Boolean(busy)}
+          onClick={save}
+        >
+          Save edit
+        </Button>
+        <Button
           variant="danger"
           busy={busy === "reject"}
-          disabled={locked || job.status === "rejected"}
+          disabled={locked || job.status === "rejected" || Boolean(busy)}
           onClick={() =>
-            act(
+            changeStatus(
               "reject",
+              "rejected",
               () => updateJob(id, { status: "rejected", reject_reason: "rejected by me" }),
               "Rejected.",
             )
@@ -165,48 +178,26 @@ export default function JobDetail({ id }) {
         <Button
           variant="plain"
           busy={busy === "rerun"}
-          disabled={locked || oldScript}
-          onClick={() => act("rerun", () => draftJob(id), "AI pipeline finished.")}
+          disabled={locked || oldScript || Boolean(busy) || job.status === "apply_manually"}
+          onClick={rerun}
         >
           Re-run AI
         </Button>
         {busy === "rerun" && <span className="text-sm text-gray-500">This can take ~30 seconds…</span>}
+        {dirty && !busy && <span className="text-sm text-amber-800">You have unsaved changes.</span>}
       </div>
+      <ErrorBox error={error} />
+      {notice && (
+        <p role="status" className="rounded-lg bg-green-50 p-2 text-sm text-green-800">
+          {notice}
+        </p>
+      )}
 
-      <div className="grid gap-4 lg:grid-cols-3">
-        <Column title="Original LinkedIn post">
-          {post ? (
-            <>
-              <div className="mb-2 text-sm text-gray-600">
-                {post.author_url?.startsWith("https://www.linkedin.com/") ? (
-                  <a href={post.author_url} target="_blank" rel="noreferrer" className="text-blue-600">
-                    {post.author || "Author"} ↗
-                  </a>
-                ) : (
-                  post.author
-                )}{" "}
-                {post.headline ? `· ${post.headline}` : ""}
-              </div>
-              <pre className="whitespace-pre-wrap font-sans text-sm">{post.text}</pre>
-              {post.post_url?.startsWith("https://www.linkedin.com/") && (
-                <a
-                  href={post.post_url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="mt-2 block text-sm text-blue-600"
-                >
-                  Open on LinkedIn ↗
-                </a>
-              )}
-            </>
-          ) : (
-            <p className="text-sm text-gray-500">Added by hand, no post.</p>
-          )}
-        </Column>
-        <Column title="V1: first draft (writer model)">
-          <DraftView draft={v1} />
-        </Column>
-        <Column title="Review + V2 (editable)">
+      <div className="grid items-start gap-4 lg:grid-cols-2">
+        <Card title="The job post">
+          <PostView job={job} post={post} />
+        </Card>
+        <Card title="Your email">
           <ReviewPanel
             draft={v2}
             subject={subject}
@@ -216,17 +207,77 @@ export default function JobDetail({ id }) {
             problems={problems}
             readOnly={locked}
           />
-        </Column>
+          {v1 && (
+            <details className="mt-4 border-t pt-3">
+              <summary className="cursor-pointer text-sm font-medium text-gray-700">
+                First draft (V1, before the review)
+              </summary>
+              <div className="mt-2">
+                <DraftView draft={v1} />
+              </div>
+            </details>
+          )}
+        </Card>
       </div>
     </div>
   );
 }
 
-function Column({ title, children }) {
+function PostView({ job, post }) {
+  const linkStyle = "text-blue-700 hover:underline";
   return (
-    <section className="rounded-lg border border-gray-200 bg-white p-4 shadow-sm">
-      <h2 className="mb-3 font-semibold">{title}</h2>
-      {children}
-    </section>
+    <div className="space-y-3">
+      {job.apply_url && (
+        <a
+          href={job.apply_url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700"
+        >
+          Open the job and apply ↗<span className="sr-only"> (opens in a new tab)</span>
+        </a>
+      )}
+      {!post ? (
+        <p className="text-sm text-gray-500">
+          {job.status === "apply_manually"
+            ? "No recruiter email in this job: apply on the website."
+            : "Added by hand, no post saved."}
+        </p>
+      ) : (
+        <>
+          <p className="text-sm text-gray-600">
+            {post.author_url?.startsWith("https://www.linkedin.com/") ? (
+              <a href={post.author_url} target="_blank" rel="noreferrer" className={linkStyle}>
+                {post.author || "Author"} ↗
+              </a>
+            ) : (
+              post.author
+            )}
+            {post.headline ? ` · ${post.headline}` : ""}
+          </p>
+          <pre className="max-h-[70vh] overflow-y-auto whitespace-pre-wrap font-sans text-sm leading-relaxed">
+            {post.text}
+          </pre>
+          {post.post_url?.startsWith("https://www.linkedin.com/") && (
+            <a href={post.post_url} target="_blank" rel="noreferrer" className={`block text-sm ${linkStyle}`}>
+              Open on LinkedIn ↗
+            </a>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function DetailSkeleton() {
+  return (
+    <div role="status" aria-label="Loading the job" className="space-y-4">
+      <Skeleton className="h-8 w-1/2" />
+      <Skeleton className="h-12 w-full rounded-xl" />
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Skeleton className="h-80 rounded-xl" />
+        <Skeleton className="h-80 rounded-xl" />
+      </div>
+    </div>
   );
 }

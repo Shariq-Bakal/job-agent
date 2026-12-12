@@ -16,11 +16,25 @@ test.beforeEach(async ({ page, request }) => {
   });
 });
 
-test("Dashboard shows DRY RUN, the numbers and the sources", async ({ page }) => {
+const visible = (locator) => locator.locator("visible=true").first();
+
+// On a phone the menu is folded into a "Menu" button.
+async function goTo(page, name) {
+  const menu = page.getByRole("button", { name: "Menu" });
+  if (await menu.isVisible()) await menu.click();
+  await visible(
+    page.getByRole("navigation", { name: "Main" }).getByRole("link", { name, exact: true }),
+  ).click();
+}
+
+test("Dashboard: DRY RUN, the most important numbers first, automatic mode", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByText("DRY RUN: nothing is really sent")).toBeVisible();
-  await expect(page.getByText("Jobs found today, by source")).toBeVisible();
-  await expect(page.getByText("Automatic mode")).toBeVisible();
+  const numbers = page.getByRole("region", { name: "Today at a glance" });
+  await expect(numbers.getByText("Needs your review")).toBeVisible();
+  await expect(numbers.getByRole("link", { name: /Needs your review\s*2/ })).toBeVisible();
+  await expect(numbers.getByRole("link", { name: /Apply manually\s*2/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Automatic mode" })).toBeVisible();
 });
 
 test("every page is one click away in the menu", async ({ page }) => {
@@ -30,52 +44,86 @@ test("every page is one click away in the menu", async ({ page }) => {
     ["Apply manually", "Apply manually"],
     ["Tracker", "Applications tracker"],
     ["Replies", "Replies from recruiters"],
+    ["Stats", "Stats"],
+    ["Dashboard", null],
   ];
   for (const [link, heading] of pages) {
-    await page.getByRole("navigation").getByRole("link", { name: link, exact: true }).click();
-    await expect(page.getByRole("heading", { level: 1, name: heading })).toBeVisible();
+    await goTo(page, link);
+    if (heading) await expect(page.getByRole("heading", { level: 1, name: heading })).toBeVisible();
+    else await expect(page.getByText("DRY RUN: nothing is really sent")).toBeVisible();
   }
 });
 
-test("Jobs: tabs filter, a row opens the job, Approve works", async ({ page }) => {
+test("Jobs: a tab, then the job: post left, email right, Approve", async ({ page }) => {
   await page.goto("/jobs");
-  await expect(page.getByRole("cell", { name: "Node.js Developer" })).toBeVisible(); // the "new" tab
+  await expect(visible(page.getByRole("link", { name: "Node.js Developer" }))).toBeVisible(); // "new" tab
   await page.getByRole("button", { name: "drafted", exact: true }).click();
-  await page.getByRole("cell", { name: "React Developer" }).click();
+  await visible(page.getByRole("link", { name: "React Developer" })).click();
 
   await expect(page.getByRole("heading", { level: 1, name: "React Developer" })).toBeVisible();
-  await expect(page.getByText("from linkedin")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "The job post" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Your email" })).toBeVisible();
+  await expect(page.getByText("We are hiring a React Developer at Acme")).toBeVisible();
   await page.getByRole("button", { name: "Approve", exact: true }).click();
-  await expect(page.getByText("Approved. It will be sent with the next 'Send approved'.")).toBeVisible();
-  await expect(page.getByText("approved", { exact: true }).first()).toBeVisible();
+  await expect(page.getByText(/^Approved\./)).toBeVisible();
+  await expect(page.locator("header").getByText("approved", { exact: true })).toBeVisible();
 });
 
-test("Apply manually: newest first, time filter, link opens in a new tab", async ({ page }) => {
+test("Job: editing the email enables Save edit, and Approve becomes Save & Approve", async ({ page }) => {
+  await page.goto("/jobs");
+  await page.getByRole("button", { name: "drafted", exact: true }).click();
+  await visible(page.getByRole("link", { name: "React Developer" })).click();
+  await expect(page.getByRole("button", { name: "Save edit" })).toBeDisabled();
+  await page.getByLabel("Body (V2)").fill("Hi Asha,\nShort and sweet.");
+  await expect(page.getByRole("button", { name: "Save & Approve" })).toBeEnabled();
+  await page.getByRole("button", { name: "Save edit" }).click();
+  await expect(page.getByText("Saved.")).toBeVisible();
+});
+
+test("Apply manually: filters, new tab link, I applied with Undo", async ({ page }) => {
   await page.goto("/apply");
-  const items = page.getByRole("listitem");
+  const items = page.getByRole("main").getByRole("listitem");
   await expect(items).toHaveCount(2); // last 14 days
   await expect(items.first()).toContainText("React Developer");
   await expect(items.first()).toContainText("New today");
-  const open = items.first().getByRole("link", { name: /Open job/ });
-  await expect(open).toHaveAttribute("target", "_blank");
+  await expect(items.first()).toContainText("% match");
+  await expect(items.first().getByRole("link", { name: /Open job/ })).toHaveAttribute("target", "_blank");
 
   await page.getByRole("button", { name: "Last 24 hours" }).click();
   await expect(items).toHaveCount(1);
-  await page.getByRole("button", { name: "7 days" }).click();
-  await expect(items).toHaveCount(1);
   await page.getByRole("button", { name: "All" }).click();
   await expect(items).toHaveCount(2);
+  await page.getByLabel("From").selectOption({ label: "Company career pages" });
+  await expect(items).toHaveCount(1);
+  await expect(items.first()).toContainText("Frontend Engineer");
+  await page.getByLabel("From").selectOption({ label: "All sources" });
+  await expect(items).toHaveCount(2);
+
+  await items.first().getByRole("button", { name: "I applied" }).click();
+  await expect(items).toHaveCount(1);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(items).toHaveCount(2);
+  await items.first().getByRole("button", { name: "Skip" }).click();
+  await expect(items).toHaveCount(1);
+  await page.reload();
+  await expect(items).toHaveCount(1); // saved on the server
 });
 
-test("Tracker shows the application, Replies shows the recruiter's answer", async ({ page }) => {
+test("Tracker, Replies and Stats show the sample data", async ({ page }) => {
   await page.goto("/tracker");
   await expect(page.getByText("hr@delta.com").first()).toBeVisible();
   await page.goto("/replies");
   await expect(page.getByText("Can we talk tomorrow at 11?")).toBeVisible();
+  await page.goto("/stats");
+  await expect(page.getByRole("heading", { name: /All jobs by status \(6\)/ })).toBeVisible();
+  await expect(
+    page.getByRole("main").getByRole("link", { name: "apply manually", exact: true }),
+  ).toBeVisible();
 });
 
-test("a missing job shows a friendly error, not a crash", async ({ page }) => {
+test("a missing job shows a friendly error with Retry, not a crash", async ({ page }) => {
   page.removeAllListeners("console"); // the failed request itself is logged by the browser
   await page.goto("/jobs/9999");
-  await expect(page.getByText("Job 9999 not found")).toBeVisible();
+  await expect(page.getByRole("main").getByRole("alert")).toContainText("Job 9999 not found");
+  await expect(page.getByRole("button", { name: "Retry" })).toBeVisible();
 });

@@ -1,8 +1,9 @@
 "use client";
 import { useEffect, useState } from "react";
-import { ErrorBox, Loading } from "@/components/Feedback";
+import { ErrorBox } from "@/components/Feedback";
 import Pagination from "@/components/Pagination";
 import StatusBadge from "@/components/StatusBadge";
+import { EmptyState, PageHeader, SkeletonList } from "@/components/ui";
 import { getApplications, updateApplication } from "@/lib/api";
 
 const STATUSES = ["sent", "dry_run", "replied", "interview", "rejected", "bounced"];
@@ -39,7 +40,9 @@ export default function TrackerPage() {
 
   return (
     <div>
-      <h1 className="mb-4 text-2xl font-bold">Applications tracker</h1>
+      <PageHeader title="Applications tracker">
+        Every email sent. A highlighted row has a follow-up due; the agent sends it with the next run.
+      </PageHeader>
       <label className="mb-4 flex items-center gap-2 text-sm">
         <input
           type="checkbox"
@@ -53,20 +56,22 @@ export default function TrackerPage() {
       </label>
       <ErrorBox error={error} onRetry={load} />
       {loading && !data ? (
-        <Loading />
+        <SkeletonList rows={5} label="Loading applications" />
       ) : (
         data && (
           <div className={loading ? "opacity-60" : ""}>
             {data.items.length === 0 ? (
-              <p className="py-6 text-gray-500">{dueOnly ? "No follow-ups due. 🎉" : "Nothing sent yet."}</p>
+              <EmptyState title={dueOnly ? "No follow-ups due." : "Nothing sent yet."}>
+                {dueOnly ? "All caught up." : "Approved emails show up here once they are sent."}
+              </EmptyState>
             ) : (
-              <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white">
-                <table className="w-full text-left text-sm">
+              <div className="overflow-x-auto rounded-xl border border-gray-200 bg-white shadow-sm">
+                <table className="w-full min-w-[900px] text-left text-sm">
                   <thead className="bg-gray-50 text-gray-600">
                     <tr>
                       {["Email", "Role / company", "Subject", "Sent", "Follow up", "Status", "Notes"].map(
                         (h) => (
-                          <th key={h} className="px-3 py-2 font-medium">
+                          <th key={h} scope="col" className="px-3 py-2 font-medium">
                             {h}
                           </th>
                         ),
@@ -109,7 +114,7 @@ function Row({ item, onSaved, onError }) {
   }
 
   return (
-    <tr className={`border-t ${due ? "bg-yellow-50" : ""}`}>
+    <tr className={`border-t ${due ? "bg-amber-50" : ""}`}>
       <td className="px-3 py-2 font-mono text-xs">{app.email}</td>
       <td className="px-3 py-2">
         {item.role || "–"}
@@ -117,7 +122,7 @@ function Row({ item, onSaved, onError }) {
       </td>
       <td className="px-3 py-2 text-xs">{app.subject}</td>
       <td className="px-3 py-2 text-xs">{formatDate(app.sent_at)}</td>
-      <td className={`px-3 py-2 text-xs ${due ? "font-semibold text-orange-700" : ""}`}>
+      <td className={`px-3 py-2 text-xs ${due ? "font-semibold text-amber-800" : ""}`}>
         {formatDate(app.follow_up_on)}
         {due ? " (due)" : ""}
       </td>
@@ -128,6 +133,7 @@ function Row({ item, onSaved, onError }) {
             value=""
             disabled={saving}
             onChange={(e) => e.target.value && save({ status: e.target.value })}
+            aria-label={`Change the status of the email to ${app.email}`}
             className="rounded border px-1 py-0.5 text-xs"
           >
             <option value="">change…</option>
@@ -145,6 +151,7 @@ function Row({ item, onSaved, onError }) {
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
             placeholder="notes"
+            aria-label={`Notes for ${app.email}`}
             className="w-40 rounded border px-1 py-0.5 text-xs"
           />
           <button

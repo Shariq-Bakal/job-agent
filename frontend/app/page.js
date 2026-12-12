@@ -1,21 +1,16 @@
 "use client";
+import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
-import AutomationPanel from "@/components/AutomationPanel";
+import AutomationPanel, { PausedAlerts } from "@/components/AutomationPanel";
 import Button from "@/components/Button";
-import { DryRunBadge, ErrorBox, Loading } from "@/components/Feedback";
-import SourcesPanel from "@/components/SourcesPanel";
-import StatCard from "@/components/StatCard";
-import RecentDrafts from "@/components/RecentDrafts";
-import UsagePanel from "@/components/UsagePanel";
+import { DryRunBadge, ErrorBox } from "@/components/Feedback";
+import { Badge, Card, Metric, Skeleton } from "@/components/ui";
 import {
   getAutomation,
   getDraftBatchStatus,
   getScrapeStatus,
-  getRecentDrafts,
   getSendStatus,
-  getSourceRuns,
   getStats,
-  getUsage,
   resumeAutomation,
   runAutomationNow,
   setAutomationEnabled,
@@ -25,34 +20,22 @@ import {
   startSending,
   stopSending,
 } from "@/lib/api";
+import { sourceName } from "@/lib/sources";
+import useAutoRefresh from "@/lib/useAutoRefresh";
 
-const POLL_MS = 3000;
+const REFRESH_MS = 30_000; // always, quietly in the background
+const BUSY_REFRESH_MS = 3_000; // while a scrape, draft batch or send is running
 
 export default function Dashboard() {
-  const [stats, setStats] = useState(null);
-  const [scrape, setScrape] = useState(null);
-  const [batch, setBatch] = useState(null);
-  const [send, setSend] = useState(null);
-  const [auto, setAuto] = useState(null);
-  const [usage, setUsage] = useState(null);
-  const [drafts, setDrafts] = useState(null);
-  const [sourceRuns, setSourceRuns] = useState(null);
+  const [data, setData] = useState(null); // { stats, scrape, batch, send, auto }
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(null); // which button is waiting for the server
 
-  // Load everything the dashboard shows (8 requests in parallel), then store it.
   const refresh = useCallback(
     () =>
       loadAll()
-        .then(({ s, sc, b, se, a, u, d, sr }) => {
-          setStats(s);
-          setScrape(sc);
-          setBatch(b);
-          setSend(se);
-          setAuto(a);
-          setUsage(u);
-          setDrafts(d);
-          setSourceRuns(sr);
+        .then((d) => {
+          setData(d);
           setError(null);
         })
         .catch((e) => setError(e.message)),
@@ -63,13 +46,9 @@ export default function Dashboard() {
     refresh(); // state is only set inside the promise callbacks above
   }, [refresh]);
 
-  // Poll every 3 s, but only while something is running in the background.
-  const anythingRunning = scrape?.running || batch?.running || send?.running || auto?.running;
-  useEffect(() => {
-    if (!anythingRunning) return;
-    const timer = setInterval(refresh, POLL_MS);
-    return () => clearInterval(timer); // cleanup, like componentWillUnmount
-  }, [anythingRunning, refresh]);
+  const running =
+    data && (data.scrape.running || data.batch.running || data.send.running || data.auto.running);
+  useAutoRefresh(refresh, running ? BUSY_REFRESH_MS : REFRESH_MS);
 
   async function run(name, action) {
     setBusy(name);
@@ -84,13 +63,68 @@ export default function Dashboard() {
     }
   }
 
-  if (!stats && !error) return <Loading />;
-  const counts = stats?.jobs_by_status || {};
+  if (!data) {
+    return error ? <ErrorBox error={error} onRetry={refresh} /> : <DashboardSkeleton />;
+  }
+  const { stats, scrape, batch, send, auto } = data;
+  const counts = stats.jobs_by_status;
+  const toReview = (counts.drafted || 0) + (counts.needs_review || 0);
 
   return (
-    <div className="space-y-6">
-      {stats && <DryRunBadge dryRun={stats.dry_run} />}
+    <div className="space-y-5">
+      <DryRunBadge dryRun={stats.dry_run} />
       <ErrorBox error={error} onRetry={refresh} />
+      <PausedAlerts
+        auto={auto}
+        busy={busy}
+        onResume={(what) => run(`resume-${what}`, () => resumeAutomation(what))}
+      />
+
+      <section
+        aria-label="Today at a glance"
+        className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6"
+      >
+        <Metric
+          label="Needs your review"
+          value={toReview}
+          tone={toReview ? "amber" : undefined}
+          hint="drafts to approve or edit"
+          href="/jobs?status=needs_review"
+        />
+        <Metric
+          label="Ready to send"
+          value={counts.approved}
+          tone={counts.approved ? "green" : undefined}
+          hint="approved"
+          href="/jobs?status=approved"
+        />
+        <Metric
+          label="Sent today"
+          value={stats.sent_today}
+          hint={`of ${stats.daily_limit} a day`}
+          tone="green"
+        />
+        <Metric
+          label="Interviews"
+          value={counts.interview}
+          tone={counts.interview ? "green" : undefined}
+          hint={`${counts.replied || 0} other replies`}
+          href="/replies"
+        />
+        <Metric
+          label="Apply manually"
+          value={stats.apply_manually_recent}
+          tone={stats.apply_manually_recent ? "amber" : undefined}
+          hint="website jobs, last 14 days"
+          href="/apply"
+        />
+        <Metric
+          label="Follow-ups due"
+          value={stats.followups_due}
+          hint="sent with the next run"
+          href="/tracker"
+        />
+      </section>
 
       <AutomationPanel
         auto={auto}
@@ -98,99 +132,94 @@ export default function Dashboard() {
         onToggle={(on) => run("toggle", () => setAutomationEnabled(on))}
         onLinkedIn={(on) => run("linkedin", () => setLinkedInEnabled(on))}
         onRunNow={() => run("runnow", runAutomationNow)}
-        onResume={(what) => run(`resume-${what}`, () => resumeAutomation(what))}
       />
 
-      {stats && (
-        <div className="grid grid-cols-2 gap-4 md:grid-cols-5">
-          <StatCard label="New jobs" value={counts.new} />
-          <StatCard
-            label="Drafted"
-            value={(counts.drafted || 0) + (counts.needs_review || 0)}
-            hint="waiting for your review"
-          />
-          <StatCard label="Approved" value={counts.approved} hint="ready to send" />
-          <StatCard label="Sent today" value={stats.sent_today} hint={`limit ${stats.daily_limit}`} />
-          <StatCard label="Follow-ups due" value={stats.followups_due} />
-        </div>
-      )}
-
       <div className="grid gap-4 md:grid-cols-3">
-        <Panel title="1. Find jobs on LinkedIn">
+        <Card title="1. Find jobs on LinkedIn">
           <Button
             onClick={() => run("scrape", startScrape)}
             busy={busy === "scrape"}
-            disabled={scrape?.running}
+            disabled={scrape.running}
           >
-            {scrape?.running ? "Scraping..." : "Start scraping"}
+            {scrape.running ? "Scraping..." : "Start scraping"}
           </Button>
           <ScrapeProgress s={scrape} />
-        </Panel>
-
-        <Panel title="2. Draft emails with AI">
+        </Card>
+        <Card title="2. Draft emails with AI">
           <Button
             onClick={() => run("batch", () => startDraftBatch(10))}
             busy={busy === "batch"}
-            disabled={batch?.running || !counts.new}
+            disabled={batch.running || !counts.new}
           >
-            {batch?.running ? "Drafting..." : "Draft 10 new jobs"}
+            {batch.running ? "Drafting..." : "Draft 10 new jobs"}
           </Button>
           <BatchProgress b={batch} />
-        </Panel>
-
-        <Panel title="3. Send approved emails">
+        </Card>
+        <Card title="3. Send approved emails">
           <div className="flex gap-2">
             <Button
               variant="success"
               onClick={() => run("send", startSending)}
               busy={busy === "send"}
-              disabled={send?.running || !counts.approved}
+              disabled={send.running || !counts.approved}
             >
-              {send?.running ? "Sending..." : "Send approved"}
+              {send.running ? "Sending..." : "Send approved"}
             </Button>
-            {send?.running && (
+            {send.running && (
               <Button variant="danger" onClick={() => run("stop", stopSending)} busy={busy === "stop"}>
                 Stop
               </Button>
             )}
           </div>
           <SendProgress s={send} />
-        </Panel>
+        </Card>
       </div>
 
-      {stats && (
-        <SourcesPanel
-          today={stats.found_today_by_source}
-          lastRuns={sourceRuns}
-          applyManually={stats.apply_manually_recent}
-        />
-      )}
-
-      <RecentDrafts drafts={drafts} />
-      <UsagePanel usage={usage} />
+      <Card
+        title="Found today"
+        action={
+          <Link href="/stats" className="text-sm text-blue-700 hover:underline">
+            All stats →
+          </Link>
+        }
+      >
+        {Object.keys(stats.found_today_by_source).length === 0 ? (
+          <p className="text-sm text-gray-500">No new jobs yet today.</p>
+        ) : (
+          <div className="flex flex-wrap gap-2">
+            {Object.entries(stats.found_today_by_source).map(([source, n]) => (
+              <Badge key={source} tone="grey">
+                {sourceName(source)}: <b className="ml-1">{n}</b>
+              </Badge>
+            ))}
+          </div>
+        )}
+      </Card>
     </div>
   );
 }
 
 async function loadAll() {
-  const [s, sc, b, se, a, u, d, sr] = await Promise.all([
+  const [stats, scrape, batch, send, auto] = await Promise.all([
     getStats(),
     getScrapeStatus(),
     getDraftBatchStatus(),
     getSendStatus(),
     getAutomation(),
-    getUsage(),
-    getRecentDrafts(10),
-    getSourceRuns(),
   ]);
-  return { s, sc, b, se, a, u, d, sr };
+  return { stats, scrape, batch, send, auto };
 }
 
-function Panel({ title, children }) {
+function DashboardSkeleton() {
   return (
-    <div className="space-y-3 rounded-lg border border-gray-200 bg-white p-4 shadow-sm">
-      <h2 className="font-semibold">{title}</h2>
-      {children}
+    <div role="status" aria-label="Loading the Dashboard" className="space-y-5">
+      <Skeleton className="h-14 w-full rounded-xl" />
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+        {Array.from({ length: 6 }, (_, i) => (
+          <Skeleton key={i} className="h-24 rounded-xl" />
+        ))}
+      </div>
+      <Skeleton className="h-40 w-full rounded-xl" />
     </div>
   );
 }
@@ -204,9 +233,9 @@ function Line({ label, value }) {
 }
 
 function ScrapeProgress({ s }) {
-  if (!s || (!s.running && !s.started_at)) return <p className="text-sm text-gray-500">Not run yet.</p>;
+  if (!s.running && !s.started_at) return <p className="mt-2 text-sm text-gray-500">Not run yet.</p>;
   return (
-    <div className="space-y-0.5 text-sm">
+    <div className="mt-2 space-y-0.5 text-sm">
       {s.running && <Line label="Searching" value={s.current_search || "starting..."} />}
       <Line label="Searches" value={`${s.searches_done} / ${s.searches_total}`} />
       <Line label="Posts found" value={s.posts_found} />
@@ -218,9 +247,9 @@ function ScrapeProgress({ s }) {
 }
 
 function BatchProgress({ b }) {
-  if (!b || (!b.running && !b.started_at)) return <p className="text-sm text-gray-500">Not run yet.</p>;
+  if (!b.running && !b.started_at) return <p className="mt-2 text-sm text-gray-500">Not run yet.</p>;
   return (
-    <div className="space-y-0.5 text-sm">
+    <div className="mt-2 space-y-0.5 text-sm">
       <Line label="Progress" value={`${b.done} / ${b.total}`} />
       <Line label="Drafted / rejected by AI / failed" value={`${b.drafted} / ${b.rejected} / ${b.failed}`} />
       {b.error && <p className="text-red-700">{b.error}</p>}
@@ -229,15 +258,14 @@ function BatchProgress({ b }) {
 }
 
 function SendProgress({ s }) {
-  if (!s) return null;
   return (
-    <div className="space-y-0.5 text-sm">
+    <div className="mt-2 space-y-0.5 text-sm">
       <Line label="Sent today" value={`${s.sent_today} (remaining ${s.remaining_today})`} />
       {s.running && <Line label="Now sending to" value={s.current_email || "waiting (random delay)..."} />}
       {s.started_at && (
         <Line label="This run" value={`${s.sent} sent, ${s.bounced} bounced, ${s.skipped.length} skipped`} />
       )}
-      {s.stopped_reason && <p className="text-orange-700">Stopped: {s.stopped_reason}</p>}
+      {s.stopped_reason && <p className="text-amber-800">Stopped: {s.stopped_reason}</p>}
       {s.errors?.map((e, i) => (
         <p key={i} className="text-xs text-red-700">
           {e}

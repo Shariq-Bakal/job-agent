@@ -8,10 +8,10 @@ const model = (label) => (label ? label.split(":").slice(1).join(":") : "—"); 
 export default function RecentDrafts({ drafts }) {
   if (!drafts?.length) return null;
   return (
-    <div className="space-y-2 rounded-lg border border-gray-200 bg-white p-4 shadow-sm">
+    <div className="space-y-2 rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
       <h2 className="font-semibold">Recent drafts</h2>
       <div className="overflow-x-auto">
-        <table className="w-full text-left text-sm">
+        <table className="w-full min-w-[560px] text-left text-sm">
           <thead className="text-gray-500">
             <tr>
               {["Job", "Status", "Written by", "Reviewed by", "Score", "Tokens"].map((h) => (
