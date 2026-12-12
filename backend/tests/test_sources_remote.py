@@ -37,8 +37,6 @@ def fetcher():
         calls.append(request)
         if request.url.path == "/robots.txt":
             return httpx.Response(200, text="User-agent: *\nAllow: /")
-        if request.url.host == "himalayas.app" and request.url.params.get("page") != "1":
-            return httpx.Response(200, json={"jobs": []})
         return httpx.Response(200, content=saved(ROUTES[request.url.host]))
 
     f = Fetcher(httpx.Client(transport=httpx.MockTransport(handler)), pause=(0, 0))
@@ -62,6 +60,7 @@ def test_himalayas(fetcher):
     assert first.posted_at is not None and "<" not in first.description
     searches = [r for r in fetcher.calls if r.url.path == "/jobs/api/search"]
     assert {r.url.params["country"] for r in searches} == {"India"}
+    assert not any("page" in r.url.params for r in searches)  # robots.txt disallows &page=
 
 
 def test_remoteok_skips_the_legal_notice(fetcher):
@@ -116,7 +115,7 @@ def _listing(where: str) -> common.Listing:
 
 def test_run_group_saves_jobs_and_records_each_source(fetcher, session, notifications):
     results = sources.run_group("remote", fetcher=fetcher)
-    assert set(results) == {"himalayas", "remoteok", "remotive", "jobicy", "weworkremotely"}
+    assert set(results) == {"himalayas", "remoteok", "jobicy", "weworkremotely"}  # remotive: robots.txt
     assert all("error" not in r for r in results.values()), results
     jobs = session.exec(select(Job)).all()
     # only the React Developer jobs open to India pass (senior / sales / US-only are filtered)
@@ -143,5 +142,16 @@ def test_one_broken_source_does_not_stop_the_others(session):
         return httpx.Response(200, content=saved(ROUTES[request.url.host]))
 
     f = Fetcher(httpx.Client(transport=httpx.MockTransport(handler)), pause=(0, 0))
-    results = sources.run_group("remote", only=["remoteok", "remotive"], fetcher=f)
-    assert "error" in results["remoteok"] and "error" not in results["remotive"]
+    results = sources.run_group("remote", only=["remoteok", "jobicy"], fetcher=f)
+    assert "error" in results["remoteok"] and "error" not in results["jobicy"]
+
+
+def test_himalayas_search_is_allowed_by_its_real_robots_txt():
+    rules = common.parse_robots("User-Agent: *\nAllow: /\nDisallow: /jobs?q=\nDisallow: /jobs*&page=\n")
+    assert rules.allows("/jobs/api/search?q=react&country=India")
+    assert not rules.allows("/jobs/api/search?q=react&country=India&page=2")
+
+
+def test_remotive_is_off_because_its_robots_txt_disallows_the_api():
+    assert "remotive" not in remote.REMOTE_SOURCES
+    assert not common.parse_robots("User-agent: *\nDisallow: /api/*\n").allows("/api/remote-jobs")

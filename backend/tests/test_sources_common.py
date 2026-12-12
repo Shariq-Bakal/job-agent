@@ -258,3 +258,11 @@ def test_fetcher_missing_robots_means_allowed_but_server_error_means_stop():
     down = _fetcher(lambda r: httpx.Response(503))
     with pytest.raises(RobotsBlockedError):
         down.get("https://b.example/x")
+
+
+def test_age_limit_applies_to_job_boards_not_career_pages():
+    from datetime import UTC, datetime, timedelta
+
+    old = datetime.now(UTC) - timedelta(days=90)
+    assert listing_problem(listing(source="jobicy", posted_at=old)).startswith("older than")
+    assert listing_problem(listing(source="greenhouse", posted_at=old)) is None

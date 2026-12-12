@@ -50,6 +50,7 @@ REQUEST_TIMEOUT = 30
 PAUSE_SECONDS = (1.0, 3.0)  # random pause between two requests to the same website
 MAX_DESCRIPTION_CHARS = 12_000
 MAX_REASON_CHARS = 200
+CAREER_PAGE_SOURCES = ("greenhouse", "lever", "ashby")
 MAX_AGE_DAYS = 30  # older listings are usually filled already (some feeds keep 2-year-old jobs)
 
 
@@ -174,7 +175,9 @@ def listing_problem(listing: Listing) -> str | None:
     title = normalize_text(listing.title)
     if not title.strip():
         return "no title"
-    if listing.posted_at and listing.posted_at < datetime.now(UTC) - timedelta(days=MAX_AGE_DAYS):
+    # company career pages list only open jobs, however old: no age limit there
+    too_old = listing.posted_at and listing.posted_at < datetime.now(UTC) - timedelta(days=MAX_AGE_DAYS)
+    if too_old and listing.source not in CAREER_PAGE_SOURCES:
         return f"older than {MAX_AGE_DAYS} days"
     if problem := title_problem(title):
         return problem[:MAX_REASON_CHARS]

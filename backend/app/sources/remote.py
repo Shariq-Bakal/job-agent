@@ -13,12 +13,14 @@ from email.utils import parsedate_to_datetime
 from app.sources.common import Fetcher, Listing, html_to_text, parse_date
 
 HIMALAYAS_URL = "https://himalayas.app/jobs/api/search"
-HIMALAYAS_QUERIES = ("react", "node", "full stack", "mern")
-HIMALAYAS_PAGES = 3  # 20 jobs a page
+HIMALAYAS_QUERIES = ("react", "node", "full stack", "mern", "javascript", "frontend")
+# Only the first page of each search: Himalayas' robots.txt disallows "&page=" URLs.
 
 REMOTEOK_URL = "https://remoteok.com/api"
 
 # Remotive allows at most 4 calls a day: ONE call per run, runs every 6 hours.
+# NOT in REMOTE_SOURCES below: remotive.com/robots.txt says "Disallow: /api/*" for every
+# robot (checked 2026-12-12), so we respect that. Add it back if their robots.txt changes.
 REMOTIVE_URL = "https://remotive.com/api/remote-jobs"
 
 JOBICY_URL = "https://jobicy.com/api/jobs"
@@ -36,14 +38,10 @@ def himalayas(fetcher: Fetcher) -> list[Listing]:
     locationRestrictions list means 'anywhere'."""
     found: dict[str, Listing] = {}
     for query in HIMALAYAS_QUERIES:
-        for page in range(1, HIMALAYAS_PAGES + 1):
-            jobs = fetcher.get(HIMALAYAS_URL, q=query, country="India", page=page).json().get("jobs") or []
-            for job in jobs:
-                guid = job.get("guid") or job.get("applicationLink")
-                if guid and guid not in found:
-                    found[guid] = _himalayas_listing(job, guid)
-            if len(jobs) < 20:
-                break
+        for job in fetcher.get(HIMALAYAS_URL, q=query, country="India").json().get("jobs") or []:
+            guid = job.get("guid") or job.get("applicationLink")
+            if guid and guid not in found:
+                found[guid] = _himalayas_listing(job, guid)
     return list(found.values())
 
 
@@ -168,7 +166,6 @@ def _rss_date(value: str | None) -> datetime | None:
 REMOTE_SOURCES: dict[str, Callable[[Fetcher], list[Listing]]] = {
     "himalayas": himalayas,
     "remoteok": remoteok,
-    "remotive": remotive,
     "jobicy": jobicy,
     "weworkremotely": weworkremotely,
 }
