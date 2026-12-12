@@ -666,9 +666,13 @@ def test_chrome_runs_with_its_sandbox_on(monkeypatch):
         assert "--no-sandbox" not in kwargs.get("args", [])
 
 
-def test_only_4_linkedin_searches():
+def test_the_9_linkedin_searches_and_the_cap():
     from app.config import DEFAULT_SEARCHES, Settings
 
-    assert DEFAULT_SEARCHES == "react hiring,mern hiring,full stack developer hiring,node.js hiring"
-    many = Settings(SCRAPE_SEARCHES="a,b,c,d,e,f")
-    assert many.searches == ["a", "b", "c", "d"]  # never more than 4, even if .env lists more
+    assert Settings(SCRAPE_SEARCHES=DEFAULT_SEARCHES).searches == [
+        "react hiring", "node.js hiring", "mern hiring", "full stack developer hiring",
+        "frontend developer hiring", "django hiring", "javascript developer hiring",
+        "python developer hiring", "vue hiring",
+    ]  # fmt: skip
+    many = Settings(SCRAPE_SEARCHES=",".join(f"s{i}" for i in range(15)))
+    assert len(many.searches) == 10  # never more than 10, even if .env lists more

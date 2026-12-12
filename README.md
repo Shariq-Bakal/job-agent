@@ -157,7 +157,7 @@ An empty value (`KEY=`) means "use the default". Relative paths are relative to 
 | `ALLOWED_LOCATIONS` | `remote,work from home,wfh,srinagar,jammu,kashmir,j&k,bangalore,bengaluru,blr,hyderabad,hyd,secunderabad` | A post naming one of these is OK. A post naming another city without one of these is rejected. Empty = allow all. |
 | `MY_STACK` | `MERN, React, Node.js, Full Stack, Frontend, Backend, Python, Django, Vue, JavaScript` | Told to the AI relevance check |
 | **Scraping** | | |
-| `SCRAPE_SEARCHES` | 4 searches | react, mern, full stack, node (never more than 4 are used) |
+| `SCRAPE_SEARCHES` | 9 searches | react, node.js, mern, full stack, frontend, django, javascript, python developer, vue (comma-separated; at most 10 are used) |
 | `MAX_MINUTES_PER_SEARCH` | `2` | Scrolling per search; stops earlier after 30 s with nothing new, or once it reaches posts the last run already read. A frozen page never holds a search longer than 4 min, and 3 timeouts in one run stop that run with a warning |
 | `BROWSER_MODE` | `chrome_profile` | `chrome_profile` = installed Chrome + `CHROME_PROFILE_DIR`; `chromium` = Playwright Chromium + `BROWSER_PROFILE_DIR` |
 | `CHROME_PROFILE_DIR` | `data/chrome_profile` | Chrome profile (keeps the LinkedIn login) |
@@ -188,7 +188,7 @@ one cycle (draft, replies, send). "Run now" runs everything at once, scraping in
 **LinkedIn safety.** LinkedIn has its own **LinkedIn scraping ON/OFF** switch on the Dashboard,
 separate from Automatic mode (OFF = LinkedIn is never opened, not by the schedule, "Run now" or
 the Start scraping button). At most 2 scrapes a day, at random times planned each night
-(between 9:00 and 21:00, at least 4 h apart), 4 searches, with 1.5-4 minute pauses between
+(between 9:00 and 21:00, at least 4 h apart), 9 searches (`SCRAPE_SEARCHES`), with 1.5-4 minute pauses between
 searches. If LinkedIn says "unusual traffic", scraping stops at once, pauses for 48 hours and
 you get a Telegram warning. Chrome always runs with its security sandbox on (no `--no-sandbox`). From a terminal:
 `cd backend && .venv/bin/python -m app.automation --run-once`.

@@ -13,9 +13,13 @@ DATA_DIR = BACKEND_DIR / "data"
 # Tests set JOB_AGENT_ENV_FILE="" so they NEVER read your real .env (keys, filters...).
 _ENV_FILE = os.environ.get("JOB_AGENT_ENV_FILE", str(BACKEND_DIR / ".env")) or None
 
-# Only 4 LinkedIn searches: fewer searches = less LinkedIn traffic = less risk for the account.
-DEFAULT_SEARCHES = "react hiring,mern hiring,full stack developer hiring,node.js hiring"
-MAX_LINKEDIN_SEARCHES = 4
+# Change the list with SCRAPE_SEARCHES in backend/.env (comma-separated).
+DEFAULT_SEARCHES = (
+    "react hiring,node.js hiring,mern hiring,full stack developer hiring,frontend developer hiring,"
+    "django hiring,javascript developer hiring,python developer hiring,vue hiring"
+)
+# A long list means a long session on LinkedIn: extra searches beyond this are ignored.
+MAX_LINKEDIN_SEARCHES = 10
 
 
 def _split(value: str) -> list[str]:
