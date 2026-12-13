@@ -16,9 +16,12 @@ _ENV_FILE = os.environ.get("JOB_AGENT_ENV_FILE", str(BACKEND_DIR / ".env")) or N
 # Change the list with SCRAPE_SEARCHES in backend/.env (comma-separated).
 DEFAULT_SEARCHES = (
     "react hiring,node.js hiring,mern hiring,full stack developer hiring,frontend developer hiring,"
-    "django hiring,javascript developer hiring,python developer hiring,vue hiring"
+    "django hiring,javascript developer hiring,python developer hiring,vue hiring,"
+    # Gulf mode
+    "developer hiring dubai,it support hiring dubai,hiring riyadh it,hiring doha it"
 )
-# A long list means a long session on LinkedIn: extra searches beyond this are ignored.
+# A long list means a long session on LinkedIn: one run does at most this many searches.
+# A longer list is rotated: the next run starts where the last one stopped.
 MAX_LINKEDIN_SEARCHES = 10
 
 
@@ -78,6 +81,8 @@ class Settings(BaseSettings):
     RESUME_PATH: str = str(DATA_DIR / "Shariq-Firdous-Resume.pdf")
     PROFILE_PATH: str = str(DATA_DIR / "my_profile.json")
     MAX_YEARS_EXPERIENCE: int = Field(default=4, ge=0, le=40)
+    # Gulf mode: onsite computer jobs in the UAE, Saudi Arabia and Qatar (see app/gulf.py)
+    GULF_MODE: bool = True
     # Words that make a job's location OK. A post naming ANOTHER city/country without one of
     # these is rejected (onsite elsewhere). A post that doesn't say where is left to the AI.
     # Empty = allow everything.
@@ -149,7 +154,12 @@ class Settings(BaseSettings):
 
     @property
     def searches(self) -> list[str]:
-        return _split(self.SCRAPE_SEARCHES)[:MAX_LINKEDIN_SEARCHES]
+        """The first MAX_LINKEDIN_SEARCHES (a manual "Start scraping" uses these)."""
+        return self.all_searches[:MAX_LINKEDIN_SEARCHES]
+
+    @property
+    def all_searches(self) -> list[str]:
+        return _split(self.SCRAPE_SEARCHES)
 
     @property
     def writer_models(self) -> list[str]:

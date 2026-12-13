@@ -37,6 +37,22 @@ test("Dashboard: DRY RUN, the most important numbers first, automatic mode", asy
   await expect(page.getByRole("heading", { name: "Automatic mode" })).toBeVisible();
 });
 
+test("Dashboard: Gulf jobs per country, linking to the Gulf filter", async ({ page }) => {
+  await page.goto("/");
+  const gulf = page.getByRole("region", { name: "Gulf jobs" });
+  await expect(gulf.getByRole("link", { name: /UAE\s*1/ })).toBeVisible();
+  await expect(gulf.getByRole("link", { name: /Qatar\s*0/ })).toBeVisible();
+  await gulf.getByRole("link", { name: /Gulf jobs\s*1/ }).click();
+  await expect(page).toHaveURL(/region=gulf/);
+  await expect(visible(page.getByRole("link", { name: "Web Developer" }))).toBeVisible();
+  await expect(visible(page.getByText("UAE · Tier 1 developer"))).toBeVisible();
+  await expect(visible(page.getByText("family visa OK"))).toBeVisible();
+  await expect(page.getByRole("link", { name: "Node.js Developer" })).toHaveCount(0); // India: hidden
+  await page.getByRole("button", { name: "India & remote" }).click();
+  await expect(visible(page.getByRole("link", { name: "Node.js Developer" }))).toBeVisible();
+  await expect(page.getByRole("link", { name: "Web Developer" })).toHaveCount(0);
+});
+
 test("every page is one click away in the menu", async ({ page }) => {
   await page.goto("/");
   const pages = [
@@ -115,7 +131,7 @@ test("Tracker, Replies and Stats show the sample data", async ({ page }) => {
   await page.goto("/replies");
   await expect(page.getByText("Can we talk tomorrow at 11?")).toBeVisible();
   await page.goto("/stats");
-  await expect(page.getByRole("heading", { name: /All jobs by status \(6\)/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /All jobs by status \(7\)/ })).toBeVisible();
   await expect(
     page.getByRole("main").getByRole("link", { name: "apply manually", exact: true }),
   ).toBeVisible();

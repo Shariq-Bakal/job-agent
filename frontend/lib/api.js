@@ -2,6 +2,8 @@
 // Like axios, but tiny: it adds the base URL, sends/reads JSON,
 // and throws an Error with a readable message on non-2xx responses.
 
+import { regionQuery } from "@/lib/region";
+
 export const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 export async function api(path, { method = "GET", body } = {}) {
@@ -39,12 +41,13 @@ function errorMessage(data, status) {
 // ---------- endpoints (one line each, so pages read clearly) ----------
 export const getStats = () => api("/stats");
 export const getSourceRuns = () => api("/sources/last-runs");
-export const getJobs = (status, page, limit = 20) =>
-  api(`/jobs?page=${page}&limit=${limit}${status ? `&status=${status}` : ""}`);
-export const getManualJobs = (days, page, limit = 20, { sort = "newest", source = "" } = {}) =>
+export const getJobs = (status, page, limit = 20, { region = "" } = {}) =>
+  api(`/jobs?page=${page}&limit=${limit}${status ? `&status=${status}` : ""}${regionQuery(region)}`);
+export const getManualJobs = (days, page, limit = 20, { sort = "newest", source = "", region = "" } = {}) =>
   api(
     `/jobs?status=apply_manually&page=${page}&limit=${limit}${days ? `&days=${days}` : ""}` +
-      `${sort !== "newest" ? `&sort=${sort}` : ""}${source ? `&source=${encodeURIComponent(source)}` : ""}`,
+      `${sort !== "newest" ? `&sort=${sort}` : ""}${source ? `&source=${encodeURIComponent(source)}` : ""}` +
+      regionQuery(region),
   );
 export const getCoverNote = (id) => api(`/jobs/${id}/cover-note`);
 export const getJob = (id) => api(`/jobs/${id}`);

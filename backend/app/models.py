@@ -80,6 +80,8 @@ class Job(SQLModel, table=True):
     reject_reason: str | None = None
     match_score: int | None = Field(default=None, index=True)  # 0-100, see app/scoring.py
     tags: str | None = None  # "bond, stipend, training" from the post: shown, never a reject reason
+    country: str | None = Field(default=None, index=True)  # "UAE", "Saudi Arabia", "Qatar" (Gulf mode)
+    gulf_tier: int | None = None  # 1 developer, 2 IT, 3 office computer job (app/gulf.py)
     notes: str | None = None
     created_at: datetime = Field(default_factory=utcnow, index=True)
 

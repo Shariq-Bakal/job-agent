@@ -3,12 +3,14 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import Button from "@/components/Button";
 import { ErrorBox } from "@/components/Feedback";
+import GulfBadge from "@/components/GulfBadge";
 import JobTags from "@/components/JobTags";
 import Pagination from "@/components/Pagination";
 import { useToast } from "@/components/Toast";
 import { Badge, ChoiceGroup, EmptyState, PageHeader, Select, SkeletonList } from "@/components/ui";
 import { getCoverNote, getManualJobs, updateJob } from "@/lib/api";
 import { isToday, postedLabel } from "@/lib/dates";
+import { REGIONS } from "@/lib/region";
 import { SOURCE_GROUPS, sourceName } from "@/lib/sources";
 import { scoreTone } from "@/lib/status";
 
@@ -30,17 +32,18 @@ export default function ApplyManuallyPage() {
   const [days, setDays] = useState(14);
   const [sort, setSort] = useState("newest");
   const [source, setSource] = useState("");
+  const [region, setRegion] = useState("");
   const [page, setPage] = useState(1);
   const [result, setResult] = useState(null); // { key, data }
   const [error, setError] = useState(null);
   const [hidden, setHidden] = useState(() => new Set()); // ids marked applied / skipped just now
   const [reloadKey, setReloadKey] = useState(0);
   const toast = useToast();
-  const key = `${days}|${sort}|${source}|${page}|${reloadKey}`;
+  const key = `${days}|${sort}|${source}|${region}|${page}|${reloadKey}`;
 
   useEffect(() => {
     let cancelled = false;
-    getManualJobs(days, page, LIMIT, { sort, source })
+    getManualJobs(days, page, LIMIT, { sort, source, region })
       .then((data) => {
         if (cancelled) return;
         setResult({ key, data });
@@ -51,7 +54,7 @@ export default function ApplyManuallyPage() {
     return () => {
       cancelled = true;
     };
-  }, [days, sort, source, page, key]);
+  }, [days, sort, source, region, page, key]);
 
   const choose = (setter) => (value) => {
     setter(value);
@@ -101,6 +104,7 @@ export default function ApplyManuallyPage() {
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <ChoiceGroup label="Posted within" options={RANGES} value={days} onChange={choose(setDays)} />
         <div className="flex flex-wrap gap-3">
+          <Select label="Where" value={region} onChange={choose(setRegion)} options={REGIONS} />
           <Select label="From" value={source} onChange={choose(setSource)} options={SOURCE_GROUPS} />
           <Select label="Sort" value={sort} onChange={choose(setSort)} options={SORTS} />
         </div>
@@ -154,6 +158,7 @@ function ManualJob({ job, onMark, onError }) {
                 {job.match_score}% match
               </Badge>
             )}
+            <GulfBadge job={job} />
             {job.posted_at && isToday(job.posted_at) && <Badge tone="green">New today</Badge>}
             {!job.posted_at && <Badge tone="grey">date unknown</Badge>}
             <JobTags tags={job.tags} />

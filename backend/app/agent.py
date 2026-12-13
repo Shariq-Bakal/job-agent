@@ -20,7 +20,7 @@ from typing import Any
 from pydantic import BaseModel, Field, ValidationError, field_validator
 from sqlmodel import Session, delete, select
 
-from app import llm
+from app import llm, scam
 from app.config import settings
 from app.dedupe import company_key, similar_titles
 from app.filters import (
@@ -195,6 +195,10 @@ WRITE_PROMPT = (
   demonstrate relevant expertise": every sentence must say something true and specific.
 - If JOB has "internship":true, be honest: the candidate already has 2+ years of experience
   and applies because they want to join and grow with the team. Never claim to be a student or fresher.
+- If JOB has "it_or_office_role":true (IT support, QA, data entry...), the opening line says the
+  candidate is a developer with 2+ years of experience who also does IT work, and the bullets
+  stay the PROFILE.facts given (automation, debugging, Linux). Never claim a certification
+  (CCNA, CompTIA, ITIL, MCSA...) or a job title that is not in PROFILE.
 JSON only: {"subject":str,"body":str}
 """
     + UNTRUSTED_NOTE
@@ -212,6 +216,11 @@ the greeting, the opening line, true claims, the linking sentence and the 3 bull
 availability, resume line or sign-off (code adds a fixed footer; don't penalise their absence). Company name without ".com" / "Pvt Ltd".
 JSON only: {"score":1-10,"job_fits_candidate":bool,"issues":[str],"made_up_claims":[str],\
 "improved_subject":str,"improved_body":str}"""  # noqa: E501 (prompt text kept exactly as tuned)
+# Gulf mode: an IT or office computer job (tier 2/3) fits too, when PROFILE shows the skills
+GULF_REVIEW_NOTE = """
+JOB has "it_or_office_role":true: an IT support, QA, web design or office computer job in the Gulf
+also fits (job_fits_candidate true) when PROFILE shows the skills it needs. Any certification
+(CCNA, CompTIA, ITIL, MCSA...) the email claims must be in PROFILE."""
 
 FIX_PROMPT_SUFFIX = """
 
@@ -475,16 +484,37 @@ def fallback_link(profile: dict) -> str | None:
     return f"I have 2+ years of experience as a developer, most recently at {jobs[0]}."
 
 
+# Gulf mode, tier 2 (IT) and 3 (office computer work): lead with the IT / automation facts
+IT_TIERS = (2, 3)
+IT_NEEDLES = [
+    {"selenium"}, {"automated", "automate", "automation"}, {"debugged", "debugging", "debug"},
+    {"linux"}, {"data entry"}, {"scripts", "script"},
+]  # fmt: skip
+IT_SKILLS = (
+    ("Python/Selenium automation", "selenium"),
+    ("debugging", "debug"),
+    ("Linux", "linux"),
+)
+
+
+def it_link(profile: dict) -> str | None:
+    """A true opening for an IT job, from skills the profile really shows."""
+    text = json.dumps(profile, ensure_ascii=False)
+    skills = [label for label, needle in IT_SKILLS if re.search(rf"\b{needle}", text, re.IGNORECASE)]
+    return f"Alongside development, I have hands-on experience with {_and(skills)}." if skills else None
+
+
 def profile_for(profile: dict, job: Job, post_text: str = "") -> dict:
     """What the writer and reviewer need for THIS job: contact details, the 3 profile facts
     that best match the post (each tagged with its project or job), and a true "link" sentence.
     No loose skills list: bullets must come from real work, not "HTML5, CSS3 and Python"."""
     out = {k: profile[k] for k in CONTACT_KEYS if k in profile}
     post_techs = post_techs_of(job, post_text)
-    facts = ranked_facts(
-        profile, [n for n in map(_tech_needles, post_techs) if n], frontend=is_frontend_job(job)
-    )
-    link = link_sentence(facts, post_techs, post_text) or fallback_link(profile)
+    needles = [n for n in map(_tech_needles, post_techs) if n]
+    it_job = job.gulf_tier in IT_TIERS
+    facts = ranked_facts(profile, IT_NEEDLES + needles if it_job else needles, frontend=is_frontend_job(job))
+    link = (it_link(profile) if it_job else None) or link_sentence(facts, post_techs, post_text)
+    link = link or fallback_link(profile)
     out["facts"] = [{k: f[k] for k in ("n", "from", "fact")} for f in facts]
     if link:
         out["link"] = link
@@ -585,6 +615,8 @@ AI_FOOTER_LINE_RE = re.compile(
     r"(?:github|linkedin):?\s*\S*(?:github\.com|linkedin\.com)\S*"  # "GitHub: github.com/x"
     r"|\S*(?:github\.com|linkedin\.com)\S*"  # a bare link
     r"|(?:i am |i'm )?available to join immediately\.?"
+    r"|(?:i am |i'm )?available to relocate[^.\n]*\.?"
+    r"|(?:my )?passport is ready\.?"
     r"|(?:my )?resume (?:is )?attached\.?"
     r"|(?:i am |i'm )?open to relocat\w*[^.\n]*\.?"
     r"|(?:best |kind |warm )?(?:regards|sincerely|thanks|thank you|cheers)\W*"
@@ -594,18 +626,30 @@ AI_FOOTER_LINE_RE = re.compile(
 )
 
 
-def email_footer(profile: dict, relocate_to: list[str] | None = None) -> str:
+GULF_LINE = "I am available to relocate immediately and my passport is ready."
+
+
+def email_footer(profile: dict, relocate_to: list[str] | None = None, gulf: bool = False) -> str:
     """The same footer for every email, written by code, never by the AI:
-    GitHub, the relocation line (if needed), availability, "Resume attached.", then
-    name, phone and LinkedIn."""
+    GitHub, the relocation line (if needed; for a Gulf job GULF_LINE), availability,
+    "Resume attached.", then name, phone and LinkedIn."""
     top = [
         profile.get("github"),
         relocation_line(relocate_to) if relocate_to else None,
+        GULF_LINE if gulf else None,
         AVAILABLE_LINE,
         RESUME_LINE,
     ]
     sign = [profile.get("name"), profile.get("phone"), profile.get("linkedin")]
     return "\n".join(filter(None, top)) + "\n\n" + "\n".join(filter(None, sign))
+
+
+def footer_for(profile: dict, job: Job | None, post_text: str = "") -> tuple[str, bool]:
+    """(the footer, whether the email may talk about relocating) for this job."""
+    if job is not None and job.country:
+        return email_footer(profile, gulf=True), True
+    relocate_to = relocation_cities(job, post_text) if job is not None else []
+    return email_footer(profile, relocate_to), bool(relocate_to)
 
 
 def without_ai_footer(body: str, name: str | None = None) -> str:
@@ -802,6 +846,7 @@ def _job_summary(job: Job) -> dict:
         "technologies": job.technology,
         "location": job.location,
         "internship": is_internship(job.role),
+        "it_or_office_role": job.gulf_tier in IT_TIERS,
     }
     return {k: v for k, v in data.items() if v}  # no "null"s to pay for
 
@@ -824,7 +869,7 @@ def review_email(
     """The reviewer chain reviews, never the model that wrote the draft (`writer`).
     If every reviewer model fails, the error goes up and the job waits; there is no
     "writer reviews itself" fallback any more. Returns (review, "reviewer:provider:model")."""
-    system = REVIEW_PROMPT
+    system = REVIEW_PROMPT + (GULF_REVIEW_NOTE if job.gulf_tier in IT_TIERS else "")
     if problems:
         system += FIX_PROMPT_SUFFIX.format(problems="\n".join(f"- {p}" for p in problems))
     user = (
@@ -936,12 +981,30 @@ def code_checks(
         problems.append("Mentions relocation, but this job is remote or local: remove it")
     if level := FALSE_LEVEL_RE.search(full):
         problems.append(f"Wrong experience level (you have 2+ years): {level.group(0)!r}")
+    if certs := certifications_not_in_profile(ai_part, profile):
+        problems.append(f"Claims certifications not in your profile: {', '.join(certs)}")
     if unknown := techs_not_in_profile(f"{subject}\n{ai_part}", profile, role, post_techs):
         problems.append(f"Mentions technologies not in your profile: {', '.join(unknown)}")
     asks_react = any(_hits(_tech_needles(t), "React") for t in post_techs or [])
     if asks_react and _hits({"react"}, json.dumps(profile)) and not _hits({"react"}, ai_part):
         problems.append('The post asks for React: say "React" where it is true (MERN projects use React)')
     return problems
+
+
+CERTIFICATION_RE = re.compile(
+    r"\b(?:ccna|ccnp|ccie|comptia(?:\s+(?:a\+|network\+|security\+))?|a\+\s+certified|itil|mcsa|mcse|"
+    r"mcp|rhce|rhcsa|aws\s+certified|azure\s+certified|pmp|istqb|"
+    r"(?:i\s+am|i'm|am)\s+(?:an?\s+)?certified\b[^.,\n]{0,30}|certified\s+in\s+\w+(?:\s+\w+)?|"
+    r"certifications?\s+in\s+\w+(?:\s+\w+)?)",
+    re.IGNORECASE,
+)
+
+
+def certifications_not_in_profile(text: str, profile: dict) -> list[str]:
+    """Certifications the email claims that my_profile.json never mentions (I have none)."""
+    profile_text = json.dumps(profile, ensure_ascii=False).lower()
+    found = {m.group(0).strip() for m in CERTIFICATION_RE.finditer(text)}
+    return sorted(c for c in found if c.lower() not in profile_text)
 
 
 @lru_cache(maxsize=256)
@@ -1071,8 +1134,7 @@ def _review_with_reflection(
 
     Returns (review, model used, problems still left).
     """
-    relocate_to = relocation_cities(job, post_text)
-    footer = email_footer(full_profile, relocate_to)
+    footer, may_relocate = footer_for(full_profile, job, post_text)
     post_techs = post_techs_of(job, post_text)
 
     def review_and_check(problems: list[str] | None) -> tuple[Review, str, list[str]]:
@@ -1084,7 +1146,7 @@ def _review_with_reflection(
             review.improved_body,
             full_profile,
             post_text,
-            relocation=bool(relocate_to),
+            relocation=may_relocate,
             footer=footer,
             role=job.role,
             post_techs=post_techs,
@@ -1105,12 +1167,15 @@ def _apply_classification(job: Job, c: Classification, place_found: bool = False
     if not c.is_real_job_post:
         return f"ai: {c.short_reason or 'not a real job post'}"[:MAX_REASON_CHARS]
     why = c.reason or c.short_reason
-    if not c.is_software_dev_role:
-        return f"ai: not a software developer role: {why}"[:MAX_REASON_CHARS]
-    if not c.matches_my_stack:
-        return f"ai: not my stack: {why}"[:MAX_REASON_CHARS]
-    if not c.location_ok and not place_found:
-        return f"ai: location: {why}"[:MAX_REASON_CHARS]
+    # a Gulf job (app/gulf.py) may be an IT or office computer job, onsite in the Gulf: the
+    # rules already checked its role tier and place, so only the India checks are skipped
+    if not job.country:
+        if not c.is_software_dev_role:
+            return f"ai: not a software developer role: {why}"[:MAX_REASON_CHARS]
+        if not c.matches_my_stack:
+            return f"ai: not my stack: {why}"[:MAX_REASON_CHARS]
+        if not c.location_ok and not place_found:
+            return f"ai: location: {why}"[:MAX_REASON_CHARS]
     if c.min_years is not None and c.min_years > settings.MAX_YEARS_EXPERIENCE:
         return f"ai: needs {c.min_years}+ years"
     job.role = c.role or job.role
@@ -1119,6 +1184,8 @@ def _apply_classification(job: Job, c: Classification, place_found: bool = False
     job.min_years = c.min_years if c.min_years is not None else job.min_years
     if c.technologies:
         job.technology = ", ".join(c.technologies)[:MAX_TECHNOLOGY_CHARS]
+    # the company is known only now: "no company name" / "free email for a big company"
+    job.tags = scam.add_tags(job.tags, scam.warnings("", job.company, job.email))
     return None
 
 

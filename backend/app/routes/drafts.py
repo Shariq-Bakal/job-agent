@@ -77,14 +77,13 @@ def _problems_for(session: Session, draft: EmailDraft, job: Job | None) -> list[
         return [str(exc)]
     raw = session.get(RawPost, job.raw_post_id) if job and job.raw_post_id else None
     post = raw.text if raw else ""
-    relocate_to = agent.relocation_cities(job, post) if job else []
-    footer = agent.email_footer(profile, relocate_to)
+    footer, may_relocate = agent.footer_for(profile, job, post)
     return agent.code_checks(
         draft.subject,
         draft.body,
         profile,
         post,
-        relocation=bool(relocate_to),
+        relocation=may_relocate,
         footer=footer,
         role=job.role if job else None,
         post_techs=agent.post_techs_of(job, post) if job else None,

@@ -34,7 +34,7 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, select
 
-from app import db, notify
+from app import db, notify, scam
 from app.config import settings
 from app.filters import FilterResult, evaluate_post, tags_text, text_hash
 from app.models import AppState, Job, JobStatus, RawPost
@@ -358,7 +358,9 @@ def _fill_job(job: Job, raw: RawPost, result: FilterResult) -> None:
     job.author_name = raw.author
     job.technology = ", ".join(result.technologies) or None
     job.min_years = result.min_years
-    job.tags = tags_text(raw.text)
+    job.tags = scam.add_tags(tags_text(raw.text), result.tags)
+    job.country = result.country
+    job.gulf_tier = result.tier
     job.status = JobStatus.new if result.passed else JobStatus.rejected
     job.reject_reason = result.reason
 

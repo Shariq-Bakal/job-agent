@@ -142,6 +142,18 @@ def seed() -> None:
             reject_reason="score 6 (needs 8)",
             source="greenhouse",
         )
+        job(
+            email="careers@bluewave.ae",
+            email_domain="bluewave.ae",
+            role="Web Developer",
+            company="Bluewave Technologies",
+            location="Dubai, UAE",
+            status=JobStatus.new,
+            source="linkedin",
+            country="UAE",
+            gulf_tier=1,
+            tags="family visa OK",
+        )
         sent = job(
             email="hr@delta.com",
             email_domain="delta.com",

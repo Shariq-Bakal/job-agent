@@ -156,8 +156,9 @@ An empty value (`KEY=`) means "use the default". Relative paths are relative to 
 | `MAX_YEARS_EXPERIENCE` | `4` | Jobs asking for more are rejected ("3-5 years" counts as 3) |
 | `ALLOWED_LOCATIONS` | `remote,work from home,wfh,srinagar,jammu,kashmir,j&k,bangalore,bengaluru,blr,hyderabad,hyd,secunderabad` | A post naming one of these is OK. A post naming another city without one of these is rejected. Empty = allow all. |
 | `MY_STACK` | `MERN, React, Node.js, Full Stack, Frontend, Backend, Python, Django, Vue, JavaScript` | Told to the AI relevance check |
+| `GULF_MODE` | `true` | Also onsite computer jobs in the UAE, Saudi Arabia and Qatar (see [Gulf mode](#gulf-mode)) |
 | **Scraping** | | |
-| `SCRAPE_SEARCHES` | 9 searches | react, node.js, mern, full stack, frontend, django, javascript, python developer, vue (comma-separated; at most 10 are used) |
+| `SCRAPE_SEARCHES` | 13 searches | react, node.js, mern, full stack, frontend, django, javascript, python developer, vue, and for Gulf mode "developer hiring dubai", "it support hiring dubai", "hiring riyadh it", "hiring doha it" (comma-separated; one run does at most 10, a longer list is rotated so 2 runs cover all) |
 | `MAX_MINUTES_PER_SEARCH` | `2` | Scrolling per search; stops earlier after 30 s with nothing new, or once it reaches posts the last run already read. A frozen page never holds a search longer than 4 min, and 3 timeouts in one run stop that run with a warning |
 | `BROWSER_MODE` | `chrome_profile` | `chrome_profile` = installed Chrome + `CHROME_PROFILE_DIR`; `chromium` = Playwright Chromium + `BROWSER_PROFILE_DIR` |
 | `CHROME_PROFILE_DIR` | `data/chrome_profile` | Chrome profile (keeps the LinkedIn login) |
@@ -188,7 +189,7 @@ one cycle (draft, replies, send). "Run now" runs everything at once, scraping in
 **LinkedIn safety.** LinkedIn has its own **LinkedIn scraping ON/OFF** switch on the Dashboard,
 separate from Automatic mode (OFF = LinkedIn is never opened, not by the schedule, "Run now" or
 the Start scraping button). At most 2 scrapes a day, at random times planned each night
-(between 9:00 and 21:00, at least 4 h apart), 9 searches (`SCRAPE_SEARCHES`), with 1.5-4 minute pauses between
+(between 9:00 and 21:00, at least 4 h apart), at most 10 searches a run (`SCRAPE_SEARCHES`, rotated), with 1.5-4 minute pauses between
 searches. If LinkedIn says "unusual traffic", scraping stops at once, pauses for 48 hours and
 you get a Telegram warning. Chrome always runs with its security sandbox on (no `--no-sandbox`). From a terminal:
 `cd backend && .venv/bin/python -m app.automation --run-once`.
@@ -210,6 +211,34 @@ scrape → filters → AI draft + AI review → check Gmail replies → auto-sen
 - **Safety stops** stay until you click Resume:
   - a LinkedIn login or captcha page pauses scraping;
   - a Gmail login error, or too many bounces, pauses sending.
+
+## Gulf mode
+
+With `GULF_MODE=true` (the default) the agent also keeps **onsite** jobs in the UAE (Dubai,
+Abu Dhabi, Sharjah, Ajman), Saudi Arabia (Riyadh, Jeddah, Dammam, Khobar) and Qatar (Doha).
+India and remote jobs keep their own rules. Rules are in `backend/app/gulf.py` and
+`backend/app/scam.py` (no AI).
+
+- **Role tiers (Gulf only).** Tier 1 developer (React, Node, MERN, full stack, frontend,
+  backend, web, Python, Django); Tier 2 IT (IT support, helpdesk, desktop / system / network
+  support, QA / tester, web designer, WordPress, Shopify); Tier 3 office computer work (data
+  entry, computer operator, MIS, document controller, office / admin assistant with computer
+  skills). Non-computer jobs (driver, sales, nurse, labour, security, cook...) are rejected.
+  The tier is saved on the job, and the Gulf list shows Tier 1 first.
+- **Sources.** The Gulf LinkedIn searches above, and Naukrigulf, Bayt and GulfTalent alert
+  emails (read-only Gmail, like the other alerts).
+- **Scam detector (Gulf and India).** Rejected: any fee / deposit / "registration charges" /
+  "visa charges", visit or tourist visa jobs, "pay after selection", guaranteed visas.
+  Tagged "check carefully": WhatsApp-only contact, a free email address for a big company,
+  no company name. The reason shows on the job.
+- **UAE salary.** A monthly salary of at least AED 4,000 (or AED 3,000 + accommodation) is
+  tagged "family visa OK", a lower one "below family-visa salary".
+- **Emails.** Same honesty rules and footer, plus "I am available to relocate immediately and
+  my passport is ready." Tier 2/3 emails lead with the IT / automation facts from
+  `my_profile.json` (Python/Selenium automation, debugging, Linux); a code check rejects any
+  certification (CCNA, CompTIA, ITIL...) that is not in the profile.
+- **Dashboard.** A "Gulf jobs" row with a count per country; Jobs and Apply manually have a
+  "Where" filter (India & remote, Gulf, one country).
 
 ## Safety features
 

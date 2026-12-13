@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import Button from "@/components/Button";
 import { DraftView, ReviewPanel } from "@/components/DraftPanel";
 import { ErrorBox } from "@/components/Feedback";
+import GulfBadge from "@/components/GulfBadge";
 import JobTags from "@/components/JobTags";
 import StatusBadge from "@/components/StatusBadge";
 import { Card, Skeleton } from "@/components/ui";
@@ -113,6 +114,7 @@ export default function JobDetail({ id }) {
         <div className="flex flex-wrap items-center gap-3">
           <h1 className="text-2xl font-bold tracking-tight">{job.role || "Unknown role"}</h1>
           <StatusBadge status={job.status} />
+          <GulfBadge job={job} />
           <JobTags tags={job.tags} />
         </div>
         <p className="text-sm text-gray-600">

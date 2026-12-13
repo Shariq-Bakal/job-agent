@@ -1,5 +1,6 @@
 "use client";
 import Link from "next/link";
+import GulfBadge from "./GulfBadge";
 import JobTags from "./JobTags";
 import StatusBadge from "./StatusBadge";
 import { sourceName } from "@/lib/sources";
@@ -27,7 +28,7 @@ export default function JobTable({ jobs }) {
                   <Link href={`/jobs/${job.id}`} className="font-medium text-gray-900 hover:underline">
                     {job.role || "Unknown role"}
                   </Link>{" "}
-                  <JobTags tags={job.tags} />
+                  <GulfBadge job={job} /> <JobTags tags={job.tags} />
                 </td>
                 <td className="px-3 py-2">{job.company || "–"}</td>
                 <td className="px-3 py-2 font-mono text-xs">{job.email || sourceName(job.source)}</td>
@@ -52,6 +53,8 @@ export default function JobTable({ jobs }) {
               <StatusBadge status={job.status} />
             </div>
             <p className="text-sm text-gray-600">{job.company || "–"}</p>
+            <GulfBadge job={job} />
+            <JobTags tags={job.tags} />
             <p className="truncate font-mono text-xs text-gray-500">{job.email || sourceName(job.source)}</p>
             {job.reject_reason && <p className="mt-1 text-xs text-gray-500">{job.reject_reason}</p>}
           </li>

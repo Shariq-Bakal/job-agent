@@ -16,6 +16,9 @@ export const SOURCE_NAMES = {
   "alert:instahyre": "Instahyre alerts",
   "alert:wellfound": "Wellfound alerts",
   "alert:cutshort": "Cutshort alerts",
+  "alert:naukrigulf": "Naukrigulf alerts",
+  "alert:bayt": "Bayt alerts",
+  "alert:gulftalent": "GulfTalent alerts",
 };
 
 export const sourceName = (key) => SOURCE_NAMES[key] || key || "LinkedIn posts";

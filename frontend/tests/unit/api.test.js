@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { API_URL, api, getManualJobs, updateJob } from "@/lib/api";
+import { API_URL, api, getJobs, getManualJobs, updateJob } from "@/lib/api";
+import { gulfLabel, regionFromParams } from "@/lib/region";
 
 function answer(status, body) {
   return vi.fn().mockResolvedValue({
@@ -68,9 +69,31 @@ describe("api()", () => {
     vi.stubGlobal("fetch", fetch);
     await getManualJobs(7, 2, 20);
     await getManualJobs(null, 1, 20);
+    await getManualJobs(null, 1, 20, { region: "gulf" });
+    await getManualJobs(null, 1, 20, { region: "Saudi Arabia" });
+    await getJobs("", 1, 20, { region: "india" });
     expect(fetch.mock.calls.map((c) => c[0].replace(API_URL, ""))).toEqual([
       "/jobs?status=apply_manually&page=2&limit=20&days=7",
       "/jobs?status=apply_manually&page=1&limit=20",
+      "/jobs?status=apply_manually&page=1&limit=20&region=gulf",
+      "/jobs?status=apply_manually&page=1&limit=20&country=Saudi%20Arabia",
+      "/jobs?page=1&limit=20&region=india",
     ]);
+  });
+});
+
+describe("Gulf regions", () => {
+  it("labels a Gulf job with its country and tier, and nothing for India", () => {
+    expect(gulfLabel({ country: "Qatar", gulf_tier: 1 })).toBe("Qatar · Tier 1 developer");
+    expect(gulfLabel({ country: "UAE", gulf_tier: 3 })).toBe("UAE · Tier 3 office computer");
+    expect(gulfLabel({ country: "UAE", gulf_tier: null })).toBe("UAE");
+    expect(gulfLabel({ country: null })).toBeNull();
+  });
+
+  it("reads the filter from the URL, ignoring unknown values", () => {
+    expect(regionFromParams(new URLSearchParams("region=gulf"))).toBe("gulf");
+    expect(regionFromParams(new URLSearchParams("country=UAE"))).toBe("UAE");
+    expect(regionFromParams(new URLSearchParams("country=Mars"))).toBe("");
+    expect(regionFromParams(new URLSearchParams(""))).toBe("");
   });
 });

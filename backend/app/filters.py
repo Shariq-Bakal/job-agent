@@ -486,6 +486,7 @@ def text_hash(text: str) -> str:
 
 class FilterSettings(Protocol):
     MAX_YEARS_EXPERIENCE: int
+    GULF_MODE: bool
 
     @property
     def allowed_locations(self) -> list[str]: ...
@@ -498,13 +499,20 @@ class FilterResult:
     email: str | None
     technologies: list[str] = field(default_factory=list)
     min_years: int | None = None
+    country: str | None = None  # "UAE", "Saudi Arabia", "Qatar" for a Gulf job (Gulf mode)
+    tier: int | None = None  # Gulf jobs: 1 developer, 2 IT, 3 office computer work
+    tags: list[str] = field(default_factory=list)  # "check carefully: ...", "family visa OK"
 
 
 def evaluate_post(text: str, settings: FilterSettings, extra_text: str = "") -> FilterResult:
     """Run every check in a fixed order; the first failing check is the reason.
 
     extra_text is the author name and headline, used only for the TEN check.
+    A post for an onsite job in the Gulf (GULF_MODE) gets the Gulf rules instead of "developer
+    on my stack": any computer job (see app/gulf.py). The scam check runs for every post.
     """
+    from app import gulf, scam  # here, not at the top: both modules use helpers from this one
+
     text, extra_text = normalize_text(text), normalize_text(extra_text)
     emails = extract_emails(text)
     email = emails[0] if emails else None
@@ -520,16 +528,27 @@ def evaluate_post(text: str, settings: FilterSettings, extra_text: str = "") -> 
         return reject("job seeker post")
     if is_ten_post(f"{extra_text} {text}"):
         return reject("TEN post")
+    if scam_reason := scam.reject_reason(text):
+        return reject(scam_reason)
     if word := find_reject_word(text):
         return reject(f"reject word: {word}")
     if years is not None and years > settings.MAX_YEARS_EXPERIENCE:
         return reject(f"needs {years}+ years (max {settings.MAX_YEARS_EXPERIENCE})")
     if not has_hiring_signal(text):
         return reject("no hiring signal")
+    india = allowed_place_found(text, settings.allowed_locations)
+    country = (
+        gulf.gulf_country(text) if settings.GULF_MODE and not india and gulf.is_gulf_onsite(text) else None
+    )
+    if country:
+        if problem := gulf.gulf_role_problem(None, text):
+            return reject(problem)
+        tags = [t for t in [gulf.salary_tag(text, country)] if t] + scam.warnings(text, "-", email)
+        return FilterResult(True, None, email, techs, years, country, gulf.gulf_tier(None, text), tags)
     if problem := role_problem(text):
         return reject(problem)
     if not techs:
         return reject("no matching technology")
     if place := location_problem(text, settings.allowed_locations):
         return reject(place)
-    return FilterResult(True, None, email, techs, years)
+    return FilterResult(True, None, email, techs, years, tags=scam.warnings(text, "-", email))

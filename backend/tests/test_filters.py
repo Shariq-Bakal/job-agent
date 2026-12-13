@@ -6,7 +6,7 @@ import pytest
 
 from app import filters as f
 
-SETTINGS = SimpleNamespace(MAX_YEARS_EXPERIENCE=3, allowed_locations=[])
+SETTINGS = SimpleNamespace(MAX_YEARS_EXPERIENCE=3, allowed_locations=[], GULF_MODE=True)
 
 
 def evaluate(text, **kw):
@@ -236,7 +236,7 @@ def test_ten(text, blocked):
 
 
 def test_ten_in_author_headline_is_blocked():
-    settings = SimpleNamespace(MAX_YEARS_EXPERIENCE=3, allowed_locations=[])
+    settings = SimpleNamespace(MAX_YEARS_EXPERIENCE=3, allowed_locations=[], GULF_MODE=True)
     r = f.evaluate_post("We are hiring React devs, mail hr@acme.com", settings, extra_text="Founder at TEN")
     assert r.reason == "TEN post"
 
@@ -392,7 +392,8 @@ def test_mainly_java_post_is_wrong_stack():
         ("Hiring React Developer, onsite Chennai. jobs@acme.com", False),
         ("Hiring React Developer, onsite Bangalore. jobs@acme.com", True),  # open to relocating
         ("Hiring React Developer, hybrid in Pune. jobs@acme.com", False),
-        ("Hiring React Developer in Dubai, UAE. jobs@acme.com", False),
+        ("Hiring React Developer in Dubai, UAE. jobs@acme.com", True),  # Gulf mode
+        ("Hiring React Developer in London, UK. jobs@acme.com", False),
         ("Hiring React Developer, USA (remote). jobs@acme.com", True),  # clearly remote: OK
         ("Hiring React Developer, Mumbai. Not remote. jobs@acme.com", False),
         ("Hiring React Developer. jobs@acme.com", True),  # not stated: AI decides

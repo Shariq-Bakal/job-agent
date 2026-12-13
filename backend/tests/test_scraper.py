@@ -666,16 +666,30 @@ def test_chrome_runs_with_its_sandbox_on(monkeypatch):
         assert "--no-sandbox" not in kwargs.get("args", [])
 
 
-def test_the_9_linkedin_searches_and_the_cap():
+def test_the_13_linkedin_searches_and_the_cap():
     from app.config import DEFAULT_SEARCHES, Settings
 
-    assert Settings(SCRAPE_SEARCHES=DEFAULT_SEARCHES).searches == [
+    assert Settings(SCRAPE_SEARCHES=DEFAULT_SEARCHES).all_searches == [
         "react hiring", "node.js hiring", "mern hiring", "full stack developer hiring",
         "frontend developer hiring", "django hiring", "javascript developer hiring",
         "python developer hiring", "vue hiring",
+        "developer hiring dubai", "it support hiring dubai", "hiring riyadh it", "hiring doha it",
     ]  # fmt: skip
     many = Settings(SCRAPE_SEARCHES=",".join(f"s{i}" for i in range(15)))
     assert len(many.searches) == 10  # never more than 10, even if .env lists more
+
+
+def test_a_long_search_list_is_rotated_10_at_a_time(session, monkeypatch):
+    from app import automation
+
+    monkeypatch.setattr(automation.settings, "SCRAPE_SEARCHES", ",".join(f"s{i}" for i in range(13)))
+    first = automation.searches_this_run(session)
+    second = automation.searches_this_run(session)
+    assert first == [f"s{i}" for i in range(10)]
+    assert second == ["s10", "s11", "s12"] + [f"s{i}" for i in range(7)]
+    assert set(first + second) == {f"s{i}" for i in range(13)}  # all 13 in 2 runs
+    monkeypatch.setattr(automation.settings, "SCRAPE_SEARCHES", "a,b")
+    assert automation.searches_this_run(session) == ["a", "b"]  # a short list is not rotated
 
 
 # ---------- --check-login (opens the feed, scrapes nothing) ----------

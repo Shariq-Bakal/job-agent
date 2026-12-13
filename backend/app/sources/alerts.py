@@ -1,4 +1,5 @@
-"""Job-alert emails in Gmail: Naukri, LinkedIn Jobs, Instahyre, Wellfound, Cutshort.
+"""Job-alert emails in Gmail: Naukri, LinkedIn Jobs, Instahyre, Wellfound, Cutshort, and for
+Gulf mode Naukrigulf, Bayt and GulfTalent.
 
 READ-ONLY: the mailbox is opened read-only and messages are fetched with BODY.PEEK, so nothing
 is marked as read, moved or deleted. Each email is read once (its Message-ID is saved in the
@@ -23,6 +24,7 @@ from sqlmodel import select
 from app import db
 from app.config import settings
 from app.filters import OTHER_PLACES, normalize_text
+from app.gulf import GULF_PLACES
 from app.models import SeenAlertEmail
 from app.sources.common import Fetcher, Listing
 
@@ -76,6 +78,22 @@ SENDERS = (
         "cutshort",
         ("cutshort.io",),
         _link(r"https?://(?:www\.)?cutshort\.io/job/[\w-]*?(?P<id>[A-Za-z0-9]{6,})(?=[/?\"'\s]|$)"),
+    ),
+    # Gulf mode
+    AlertSender(
+        "naukrigulf",
+        ("naukrigulf.com",),
+        _link(r"https?://(?:www\.)?naukrigulf\.com/[\w-]*?-jid-(?P<id>\d{6,})"),
+    ),
+    AlertSender(
+        "bayt",
+        ("bayt.com",),
+        _link(r"https?://(?:www\.)?bayt\.com/(?:\w{2}/)?[\w-]+/jobs/[\w-]*?-(?P<id>\d{5,})/?"),
+    ),
+    AlertSender(
+        "gulftalent",
+        ("gulftalent.com",),
+        _link(r"https?://(?:www\.)?gulftalent\.com/(?:[\w-]+/)?jobs/[\w-]*?-(?P<id>\d{5,})"),
     ),
 )
 
@@ -180,10 +198,18 @@ GENERIC_LINK_TEXT_RE = re.compile(
     r"^(?:view(?: job| details)?|apply(?: now)?|see job|more|details|\W*)$", re.IGNORECASE
 )
 PLACE_WORDS = tuple(
-    sorted(set(OTHER_PLACES) | {"remote", "india", "hybrid", "on-site", "onsite", "srinagar"})
+    sorted(
+        set(OTHER_PLACES) | set(GULF_PLACES) | {"remote", "india", "hybrid", "on-site", "onsite", "srinagar"}
+    )
 )
 PLACE_RE = re.compile(r"\b(?:" + "|".join(re.escape(p) for p in PLACE_WORDS) + r")\b", re.IGNORECASE)
 MAX_TITLE_CHARS = 120
+# "Doha Digital WLL" is a company that names a place, not a location
+COMPANY_SUFFIX_RE = re.compile(
+    r"\b(?:llc|l\.l\.c|wll|w\.l\.l|fze|fzco|fz-llc|ltd|limited|pvt|inc|llp|plc|group|technologies|"
+    r"solutions|systems|trading|services|consultancy)\.?$",
+    re.IGNORECASE,
+)
 
 
 def _card(sender: AlertSender, match: re.Match, title: str, lines: list[str]) -> Listing | None:
@@ -207,7 +233,12 @@ def _card(sender: AlertSender, match: re.Match, title: str, lines: list[str]) ->
             if FRESHER_RE.search(part) and years is None:
                 years = 0
                 continue
-            if not location and PLACE_RE.search(part) and len(part) < 120:
+            if (
+                not location
+                and PLACE_RE.search(part)
+                and len(part) < 120
+                and not COMPANY_SUFFIX_RE.search(part)
+            ):
                 location = part
                 continue
             if NOISE_RE.search(part):

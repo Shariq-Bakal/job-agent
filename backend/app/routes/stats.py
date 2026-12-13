@@ -26,6 +26,7 @@ def stats(session: Session = Depends(db.get_session)) -> StatsOut:
     return StatsOut(
         found_today_by_source=found_today_by_source(session),
         apply_manually_recent=apply_manually_recent(session),
+        gulf_by_country=gulf_by_country(session),
         jobs_by_status=by_status,
         total_jobs=sum(by_status.values()),
         sent_today=sent_today,
@@ -47,6 +48,16 @@ def apply_manually_recent(session: Session) -> int:
         .select_from(Job)
         .where(Job.status == JobStatus.apply_manually, job_date() >= since)
     ).one()
+
+
+def gulf_by_country(session: Session) -> dict[str, int]:
+    """Gulf jobs that passed the filters, per country, most first: {"UAE": 12, "Qatar": 3}."""
+    rows = session.exec(
+        select(Job.country, func.count())
+        .where(Job.country.is_not(None), Job.status != JobStatus.rejected)
+        .group_by(Job.country)
+    ).all()
+    return dict(sorted(rows, key=lambda row: -row[1]))
 
 
 def found_today_by_source(session: Session) -> dict[str, int]:

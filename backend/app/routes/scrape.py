@@ -21,6 +21,8 @@ def start_scrape(background: BackgroundTasks, body: ScrapeRequest | None = None)
     # the same LinkedIn rules as the scheduler: switch, 48 h pause, max 2 scrapes a day
     with db.new_session() as session:
         why_not = automation.start_linkedin_run(session, len(searches))
+        if not why_not and not body.searches:
+            searches = automation.searches_this_run(session)  # a long list is rotated
     if why_not:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=why_not[:1].upper() + why_not[1:])
     background.add_task(scraper.run_scrape, searches, body.max_minutes_per_search)

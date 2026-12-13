@@ -6,6 +6,7 @@ import JobTable from "@/components/JobTable";
 import Pagination from "@/components/Pagination";
 import { ChoiceGroup, EmptyState, PageHeader, SkeletonList } from "@/components/ui";
 import { getJobs } from "@/lib/api";
+import { REGIONS, regionFromParams } from "@/lib/region";
 import { statusLabel } from "@/lib/status";
 
 const TABS = [
@@ -35,18 +36,23 @@ export default function JobsPageWithParams() {
 }
 
 function JobsPage() {
-  // /jobs?status=needs_review opens that tab (the Dashboard numbers link here)
-  const initialTab = useSearchParams().get("status");
-  const [tab, setTab] = useState(TABS.some((t) => t.value === initialTab) ? initialTab : "new");
+  // /jobs?status=needs_review opens that tab, /jobs?region=gulf the Gulf jobs (Dashboard links)
+  const params = useSearchParams();
+  const initialTab = params.get("status");
+  const initialRegion = regionFromParams(params);
+  const [tab, setTab] = useState(
+    TABS.some((t) => t.value === initialTab) ? initialTab : initialRegion ? "" : "new",
+  );
+  const [region, setRegion] = useState(initialRegion);
   const [page, setPage] = useState(1);
   const [result, setResult] = useState(null); // { key, data } of the last response
   const [error, setError] = useState(null);
   const [reloadKey, setReloadKey] = useState(0);
-  const key = `${tab}|${page}|${reloadKey}`;
+  const key = `${tab}|${region}|${page}|${reloadKey}`;
 
   useEffect(() => {
     let cancelled = false; // ignore old responses if the user clicks fast
-    getJobs(tab, page, LIMIT)
+    getJobs(tab, page, LIMIT, { region })
       .then((d) => {
         if (!cancelled) {
           setResult({ key, data: d });
@@ -59,7 +65,7 @@ function JobsPage() {
     return () => {
       cancelled = true;
     };
-  }, [tab, page, key]);
+  }, [tab, region, page, key]);
 
   const data = result?.data;
   const loading = !error && result?.key !== key; // derived, not stored
@@ -78,12 +84,23 @@ function JobsPage() {
           setPage(1);
         }}
       />
+      <ChoiceGroup
+        label="Where"
+        options={REGIONS}
+        value={region}
+        onChange={(r) => {
+          setRegion(r);
+          setPage(1);
+        }}
+      />
       <ErrorBox error={error} onRetry={() => setReloadKey((k) => k + 1)} />
       {loading && !data && <SkeletonList rows={5} label="Loading jobs" />}
       {data && (
         <div className={`transition-opacity ${loading ? "opacity-60" : ""}`}>
           {data.items.length === 0 ? (
-            <EmptyState title={`No ${tab ? statusLabel(tab) : ""} jobs.`}>Try another tab.</EmptyState>
+            <EmptyState title={`No ${tab ? statusLabel(tab) : ""} jobs.`}>
+              Try another tab or place.
+            </EmptyState>
           ) : (
             <JobTable jobs={data.items} />
           )}

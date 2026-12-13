@@ -5,6 +5,7 @@ import AutomationPanel, { PausedAlerts } from "@/components/AutomationPanel";
 import Button from "@/components/Button";
 import { DryRunBadge, ErrorBox } from "@/components/Feedback";
 import { Badge, Card, Metric, Skeleton } from "@/components/ui";
+import { GULF_COUNTRIES } from "@/lib/region";
 import {
   getAutomation,
   getDraftBatchStatus,
@@ -125,6 +126,8 @@ export default function Dashboard() {
           href="/tracker"
         />
       </section>
+
+      <GulfJobs byCountry={stats.gulf_by_country || {}} />
 
       <AutomationPanel
         auto={auto}
@@ -272,5 +275,24 @@ function SendProgress({ s }) {
         </p>
       ))}
     </div>
+  );
+}
+
+// Gulf mode: jobs in the UAE, Saudi Arabia and Qatar that passed the filters, per country.
+function GulfJobs({ byCountry }) {
+  const total = Object.values(byCountry).reduce((sum, n) => sum + n, 0);
+  return (
+    <section aria-label="Gulf jobs" className="grid grid-cols-2 gap-3 md:grid-cols-4">
+      <Metric label="Gulf jobs" value={total} hint="UAE, Saudi Arabia, Qatar" href="/jobs?region=gulf" />
+      {GULF_COUNTRIES.map((country) => (
+        <Metric
+          key={country}
+          label={country}
+          value={byCountry[country] || 0}
+          hint="Tier 1 developer jobs first"
+          href={`/jobs?country=${encodeURIComponent(country)}`}
+        />
+      ))}
+    </section>
   );
 }

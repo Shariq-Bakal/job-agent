@@ -39,7 +39,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 from sqlmodel import Session, func, select
 
 from app import agent, db, inbox, llm, mailer, notify, scraper, sources
-from app.config import settings
+from app.config import MAX_LINKEDIN_SEARCHES, settings
 from app.models import AppState, AutomationRun, EmailDraft, Job, JobStatus, RawPost, Reply
 
 log = logging.getLogger(__name__)
@@ -267,14 +267,31 @@ def plan_linkedin_day(rng: random.Random | None = None) -> list[datetime]:
     return times
 
 
+SEARCH_OFFSET = "linkedin_search_offset"
+
+
+def searches_this_run(session: Session) -> list[str]:
+    """At most MAX_LINKEDIN_SEARCHES searches. A longer list is rotated, so every search
+    is used within a day of runs, while one run never does more than the cap."""
+    every = settings.all_searches
+    if len(every) <= MAX_LINKEDIN_SEARCHES:
+        return every
+    start = int(get_state(session, SEARCH_OFFSET) or 0) % len(every)
+    chosen = [every[(start + i) % len(every)] for i in range(MAX_LINKEDIN_SEARCHES)]
+    set_state(session, SEARCH_OFFSET, str((start + MAX_LINKEDIN_SEARCHES) % len(every)))
+    return chosen
+
+
 def step_scrape(deps: Deps) -> StepResult:
     """Scrape LinkedIn if the LinkedIn rules allow it; pause scraping if LinkedIn shows a
     login/captcha page (until Resume) or an "unusual traffic" warning (48 hours)."""
     with db.new_session() as session:
-        why_not = start_linkedin_run(session, len(settings.searches))
+        why_not = start_linkedin_run(session, min(len(settings.all_searches), MAX_LINKEDIN_SEARCHES))
+        searches = [] if why_not else searches_this_run(session)
+        session.commit()
     if why_not:
         return {"skipped": why_not}
-    scraper.run_scrape(settings.searches, sleep=deps.scrape_sleep)
+    scraper.run_scrape(searches, sleep=deps.scrape_sleep)
     s = scraper.status
     if s.unusual_traffic:
         with db.new_session() as session:

@@ -20,6 +20,18 @@ const JOBS = [
     match_score: 90,
   },
   {
+    id: 3,
+    role: "IT Support Engineer",
+    company: "Gulfnet Systems",
+    location: "Sharjah, UAE",
+    source: "alert:naukrigulf",
+    posted_at: today,
+    apply_url: "https://www.naukrigulf.com/x-jid-231210000456",
+    country: "UAE",
+    gulf_tier: 2,
+    tags: "family visa OK, check carefully: WhatsApp-only contact",
+  },
+  {
     id: 2,
     role: null,
     company: null,
@@ -39,7 +51,7 @@ const page = () =>
 const card = async (name) => (await screen.findByText(name)).closest("li");
 
 beforeEach(() => {
-  getManualJobs.mockResolvedValue({ items: JOBS, total: 2 });
+  getManualJobs.mockResolvedValue({ items: JOBS, total: 3 });
   updateJob.mockResolvedValue({});
 });
 
@@ -47,7 +59,7 @@ describe("Apply manually page", () => {
   it("lists the last 14 days by default with the match score and an Open link in a new tab", async () => {
     page();
     const first = await card("React Developer");
-    expect(getManualJobs).toHaveBeenCalledWith(14, 1, 20, { sort: "newest", source: "" });
+    expect(getManualJobs).toHaveBeenCalledWith(14, 1, 20, { sort: "newest", source: "", region: "" });
     expect(within(first).getByText("New today")).toBeInTheDocument();
     expect(within(first).getByText("90% match")).toBeInTheDocument();
     const open = within(first).getByRole("link", { name: /Open job/ });
@@ -68,11 +80,23 @@ describe("Apply manually page", () => {
     page();
     await card("React Developer");
     await userEvent.click(screen.getByRole("button", { name: "Last 24 hours" }));
-    expect(getManualJobs).toHaveBeenLastCalledWith(1, 1, 20, { sort: "newest", source: "" });
+    expect(getManualJobs).toHaveBeenLastCalledWith(1, 1, 20, { sort: "newest", source: "", region: "" });
     await userEvent.selectOptions(screen.getByLabelText("Sort"), "score");
-    expect(getManualJobs).toHaveBeenLastCalledWith(1, 1, 20, { sort: "score", source: "" });
+    expect(getManualJobs).toHaveBeenLastCalledWith(1, 1, 20, { sort: "score", source: "", region: "" });
     await userEvent.selectOptions(screen.getByLabelText("From"), "alert:");
-    expect(getManualJobs).toHaveBeenLastCalledWith(1, 1, 20, { sort: "score", source: "alert:" });
+    expect(getManualJobs).toHaveBeenLastCalledWith(1, 1, 20, { sort: "score", source: "alert:", region: "" });
+  });
+
+  it("Gulf jobs show country, tier and tags, and the Where filter asks for them", async () => {
+    page();
+    const gulf = await card("IT Support Engineer");
+    expect(within(gulf).getByText("UAE · Tier 2 IT")).toBeInTheDocument();
+    expect(within(gulf).getByText("family visa OK")).toBeInTheDocument();
+    expect(within(gulf).getByText("check carefully: WhatsApp-only contact")).toBeInTheDocument();
+    expect(within(gulf).getByText("Naukrigulf alerts", { exact: false })).toBeInTheDocument();
+    expect(within(await card("React Developer")).queryByText(/Tier/)).toBeNull();
+    await userEvent.selectOptions(screen.getByLabelText("Where"), "gulf");
+    expect(getManualJobs).toHaveBeenLastCalledWith(14, 1, 20, { sort: "newest", source: "", region: "gulf" });
   });
 
   it("I applied: the job leaves the list at once, and Undo brings it back", async () => {

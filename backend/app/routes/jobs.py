@@ -50,6 +50,18 @@ def job_date():  # noqa: ANN201  (an SQL expression)
 # ---------- routes ----------
 
 
+def region_filter(region: str | None, country: str | None) -> list:
+    """WHERE rules for the Gulf / India filter (an empty list = no filter)."""
+    rules = []
+    if region == "gulf" or country:
+        rules.append(Job.country.is_not(None))
+    if region == "india":
+        rules.append(Job.country.is_(None))
+    if country:
+        rules.append(Job.country == country)
+    return rules
+
+
 @router.get("", response_model=JobList)
 def list_jobs(
     status_: JobStatus | None = Query(default=None, alias="status"),
@@ -58,12 +70,16 @@ def list_jobs(
     days: int | None = Query(default=None, ge=1, le=365),
     sort: Literal["newest", "score"] = "newest",
     source: str | None = Query(default=None, max_length=200),
+    region: Literal["gulf", "india"] | None = None,
+    country: str | None = Query(default=None, max_length=40),
     session: Session = Depends(get_session),
 ) -> JobList:
     """One page of jobs, newest first, optionally of one status.
     days: only jobs posted (or, when the posted date is unknown, found) in the last N days.
     Older jobs are only hidden, never deleted. sort=score: best match first (see app/scoring.py).
-    source: "greenhouse,lever" = any of them; "alert:" (ends with ":") = every source starting with it."""
+    source: "greenhouse,lever" = any of them; "alert:" (ends with ":") = every source starting with it.
+    region=gulf: Gulf jobs only (country=UAE: one country), Tier 1 (developer) first;
+    region=india: everything else (India and remote)."""
     query = select(Job)
     count_query = select(func.count()).select_from(Job)
     if status_ is not None:
@@ -72,6 +88,8 @@ def list_jobs(
     if source:
         by_source = source_filter(source)
         query, count_query = query.where(by_source), count_query.where(by_source)
+    for rule in region_filter(region, country):
+        query, count_query = query.where(rule), count_query.where(rule)
     if days is not None:
         recent = job_date() >= datetime.now(UTC) - timedelta(days=days)
         query = query.where(recent)
@@ -83,6 +101,8 @@ def list_jobs(
     order = [newest.desc(), Job.id.desc()]
     if sort == "score":
         order.insert(0, Job.match_score.desc())
+    if region == "gulf":
+        order.insert(0, Job.gulf_tier.asc())
     items = session.exec(query.order_by(*order).offset((page - 1) * limit).limit(limit)).all()
     return JobList(items=items, total=total, page=page, limit=limit)
 

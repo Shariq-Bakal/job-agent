@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 import httpx
 from sqlmodel import Session, select
 
+from app import gulf, scam
 from app.config import settings
 from app.dedupe import company_key, similar_titles
 from app.filters import (
@@ -190,6 +191,10 @@ def listing_problem(listing: Listing) -> str | None:
     too_old = listing.posted_at and listing.posted_at < datetime.now(UTC) - timedelta(days=MAX_AGE_DAYS)
     if too_old and listing.source not in CAREER_PAGE_SOURCES:
         return f"older than {MAX_AGE_DAYS} days"
+    if scam_reason := scam.reject_reason(listing.text):
+        return scam_reason[:MAX_REASON_CHARS]
+    if listing_country(listing):
+        return gulf_listing_problem(listing, title)
     if problem := title_problem(title):
         return problem[:MAX_REASON_CHARS]
     if word := find_reject_word(title):
@@ -204,6 +209,30 @@ def listing_problem(listing: Listing) -> str | None:
     if not detect_technologies(listing.text):
         return "no matching technology"
     return location_problem(listing, settings.allowed_locations)
+
+
+def listing_country(listing: Listing) -> str | None:
+    """Gulf mode: the Gulf country of an onsite listing (from its location, or from the text
+    when no location is given), else None."""
+    if not settings.GULF_MODE or listing.remote:
+        return None
+    where = normalize_text(listing.location).strip()
+    if where:
+        return None if allowed_place_found(where, settings.allowed_locations) else gulf.gulf_country(where)
+    return gulf.gulf_country(listing.text) if gulf.is_gulf_onsite(listing.text) else None
+
+
+def gulf_listing_problem(listing: Listing, title: str) -> str | None:
+    """A Gulf job: no senior levels, at most MAX_YEARS_EXPERIENCE years, a computer job (tier
+    1-3). Not limited to my stack: IT and office computer jobs count too."""
+    if word := find_reject_word(title):
+        return f"reject word: {word}"
+    years = listing.years if listing.years is not None else min_years_required(listing.description)
+    if years is not None and years > settings.MAX_YEARS_EXPERIENCE:
+        return f"needs {years}+ years (max {settings.MAX_YEARS_EXPERIENCE})"
+    if problem := gulf.gulf_role_problem(title, listing.text):
+        return problem[:MAX_REASON_CHARS]
+    return None
 
 
 # ---------- recruiter email ----------
@@ -363,6 +392,10 @@ def _new_job(session: Session, listing: Listing, email: str | None) -> Job:
         tags=tags_text(listing.text),
         author_name=listing.company[:200],
     )
+    if country := listing_country(listing):
+        job.country, job.gulf_tier = country, gulf.gulf_tier(listing.title, listing.text)
+        job.tags = scam.add_tags(job.tags, [gulf.salary_tag(listing.text, country) or ""])
+    job.tags = scam.add_tags(job.tags, scam.warnings(listing.text, listing.company, email))
     if email:
         # the LinkedIn pipeline needs the post text: the writer reads it, the AI checks it again
         job.email, job.email_domain = email, email.split("@", 1)[1]
