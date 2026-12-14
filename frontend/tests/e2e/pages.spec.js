@@ -53,6 +53,24 @@ test("Dashboard: Gulf jobs per country, linking to the Gulf filter", async ({ pa
   await expect(page.getByRole("link", { name: "Web Developer" })).toHaveCount(0);
 });
 
+test("Dashboard: the Instahyre clicker starts OFF and in DRY-RUN", async ({ page }) => {
+  await page.goto("/");
+  const card = page.getByRole("heading", { name: "Instahyre clicker" }).locator("xpath=ancestor::section[1]");
+  const onOff = card.getByRole("switch", { name: "Instahyre clicker OFF" });
+  await expect(onOff).not.toBeChecked();
+  await expect(card.getByRole("switch", { name: /DRY-RUN/ })).toBeChecked();
+  await expect(card.getByText("DRY RUN", { exact: true })).toBeVisible();
+  await onOff.click();
+  await expect(card.getByRole("switch", { name: "Instahyre clicker ON" })).toBeChecked();
+});
+
+test("Tracker: jobs applied on websites, with applied (Instahyre)", async ({ page }) => {
+  await page.goto("/tracker");
+  const applied = page.getByRole("region", { name: "Applied on job websites" });
+  await expect(applied.getByText("applied (Instahyre)")).toBeVisible();
+  await expect(applied.getByText("Frontend Developer")).toBeVisible();
+});
+
 test("every page is one click away in the menu", async ({ page }) => {
   await page.goto("/");
   const pages = [
@@ -131,7 +149,7 @@ test("Tracker, Replies and Stats show the sample data", async ({ page }) => {
   await page.goto("/replies");
   await expect(page.getByText("Can we talk tomorrow at 11?")).toBeVisible();
   await page.goto("/stats");
-  await expect(page.getByRole("heading", { name: /All jobs by status \(7\)/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /All jobs by status \(8\)/ })).toBeVisible();
   await expect(
     page.getByRole("main").getByRole("link", { name: "apply manually", exact: true }),
   ).toBeVisible();

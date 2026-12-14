@@ -27,6 +27,9 @@ frontend/playwright-report/
 backend/data/browser_profile/
 # Copy of the old project's Chrome profile: contains LinkedIn login cookies
 backend/data/chrome_profile/
+# Instahyre clicker: its own Chrome profile (Instahyre login cookies) and stop screenshots
+backend/data/instahyre_profile/
+backend/data/instahyre_screenshots/
 backend/data/*.pdf
 backend/data/my_profile*.json
 *.db-wal

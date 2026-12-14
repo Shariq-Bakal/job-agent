@@ -2,6 +2,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import AutomationPanel, { PausedAlerts } from "@/components/AutomationPanel";
+import InstahyrePanel from "@/components/InstahyrePanel";
 import Button from "@/components/Button";
 import { DryRunBadge, ErrorBox } from "@/components/Feedback";
 import { Badge, Card, Metric, Skeleton } from "@/components/ui";
@@ -136,6 +137,8 @@ export default function Dashboard() {
         onLinkedIn={(on) => run("linkedin", () => setLinkedInEnabled(on))}
         onRunNow={() => run("runnow", runAutomationNow)}
       />
+
+      <InstahyrePanel />
 
       <div className="grid gap-4 md:grid-cols-3">
         <Card title="1. Find jobs on LinkedIn">

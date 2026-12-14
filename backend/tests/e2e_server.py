@@ -154,6 +154,17 @@ def seed() -> None:
             gulf_tier=1,
             tags="family visa OK",
         )
+        job(
+            role="Frontend Developer",
+            company="Kappa Labs",
+            location="Bangalore",
+            source="alert:instahyre",
+            external_id="ih1",
+            apply_url="https://www.instahyre.com/job-312345-frontend-developer-at-kappa-labs/",
+            status=JobStatus.applied,
+            applied_via="instahyre",
+            applied_at=now - timedelta(hours=2),
+        )
         sent = job(
             email="hr@delta.com",
             email_domain="delta.com",

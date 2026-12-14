@@ -82,6 +82,8 @@ class Job(SQLModel, table=True):
     tags: str | None = None  # "bond, stipend, training" from the post: shown, never a reject reason
     country: str | None = Field(default=None, index=True)  # "UAE", "Saudi Arabia", "Qatar" (Gulf mode)
     gulf_tier: int | None = None  # 1 developer, 2 IT, 3 office computer job (app/gulf.py)
+    applied_via: str | None = None  # "instahyre": the clicker applied (app/instahyre.py)
+    applied_at: datetime | None = None
     notes: str | None = None
     created_at: datetime = Field(default_factory=utcnow, index=True)
 

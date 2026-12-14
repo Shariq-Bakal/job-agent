@@ -102,6 +102,8 @@ class Settings(BaseSettings):
     BROWSER_MODE: Literal["chrome_profile", "chromium"] = "chrome_profile"
     CHROME_PROFILE_DIR: str = str(DATA_DIR / "chrome_profile")
     BROWSER_PROFILE_DIR: str = str(DATA_DIR / "browser_profile")
+    # Instahyre clicker: its OWN Chrome profile (you log in once with python -m app.instahyre --login)
+    INSTAHYRE_PROFILE_DIR: str = str(DATA_DIR / "instahyre_profile")
 
     # Sending
     SENDER_NAME: str = ""
@@ -186,6 +188,10 @@ class Settings(BaseSettings):
     @property
     def profile_file(self) -> Path:
         return _resolve(self.PROFILE_PATH)
+
+    @property
+    def instahyre_profile_dir(self) -> Path:
+        return _resolve(self.INSTAHYRE_PROFILE_DIR)
 
     @property
     def browser_profile_dir(self) -> Path:

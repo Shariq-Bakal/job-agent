@@ -254,6 +254,23 @@ class RunStarted(BaseModel):
     started: bool
 
 
+class InstahyreOut(BaseModel):
+    enabled: bool
+    dry_run: bool
+    running: bool
+    clicks_today: int
+    would_click_today: int
+    max_per_day: int
+    min_score: int
+    hours: str
+    paused: str | None
+    next_run_at: datetime | None
+    ran_today: bool
+    dry_ran_today: bool
+    eligible: int
+    log: list[dict]
+
+
 class AutomationRunOut(BaseModel):
     id: int
     trigger: str

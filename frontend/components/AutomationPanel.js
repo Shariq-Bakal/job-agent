@@ -88,7 +88,7 @@ export default function AutomationPanel({ auto, busy, onToggle, onLinkedIn, onRu
   );
 }
 
-function Switch({ label, checked, disabled, onChange, title }) {
+export function Switch({ label, checked, disabled, onChange, title }) {
   return (
     <label className="flex cursor-pointer items-center gap-2 text-sm" title={title}>
       <input
@@ -104,7 +104,7 @@ function Switch({ label, checked, disabled, onChange, title }) {
   );
 }
 
-function Info({ label, value }) {
+export function Info({ label, value }) {
   return (
     <div>
       <dt className="text-gray-500">{label}</dt>

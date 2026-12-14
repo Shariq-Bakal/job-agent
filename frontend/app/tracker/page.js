@@ -3,8 +3,10 @@ import { useEffect, useState } from "react";
 import { ErrorBox } from "@/components/Feedback";
 import Pagination from "@/components/Pagination";
 import StatusBadge from "@/components/StatusBadge";
-import { EmptyState, PageHeader, SkeletonList } from "@/components/ui";
-import { getApplications, updateApplication } from "@/lib/api";
+import { Badge, EmptyState, PageHeader, SkeletonList } from "@/components/ui";
+import { getApplications, getJobs, updateApplication } from "@/lib/api";
+import { formatTime } from "@/lib/dates";
+import { sourceName } from "@/lib/sources";
 
 const STATUSES = ["sent", "dry_run", "replied", "interview", "rejected", "bounced"];
 const LIMIT = 20;
@@ -90,7 +92,44 @@ export default function TrackerPage() {
           </div>
         )
       )}
+      <AppliedOnWebsites />
     </div>
+  );
+}
+
+// Jobs you applied to on the job's website ("I applied"), or the Instahyre clicker did.
+function AppliedOnWebsites() {
+  const [jobs, setJobs] = useState(null);
+  const [error, setError] = useState(null);
+  useEffect(() => {
+    getJobs("applied", 1, 50)
+      .then((d) => setJobs(d.items))
+      .catch((e) => setError(e.message));
+  }, []);
+  if (error) return <ErrorBox error={error} />;
+  if (!jobs || jobs.length === 0) return null;
+  return (
+    <section aria-label="Applied on job websites" className="mt-8">
+      <h2 className="mb-3 text-lg font-semibold">Applied on job websites</h2>
+      <ul className="space-y-2">
+        {jobs.map((job) => (
+          <li
+            key={job.id}
+            className="flex flex-wrap items-center gap-2 rounded-xl border border-gray-200 bg-white p-3 text-sm shadow-sm"
+          >
+            <Badge tone="green">
+              {job.applied_via === "instahyre" ? "applied (Instahyre)" : "I applied"}
+            </Badge>
+            <span className="font-medium">{job.role || "Unknown role"}</span>
+            <span className="text-gray-600">{job.company || "–"}</span>
+            <span className="text-xs text-gray-500">
+              {sourceName(job.source)}
+              {job.applied_at && <> · {formatTime(job.applied_at)}</>}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 

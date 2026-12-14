@@ -84,3 +84,11 @@ export const editReply = (id, subject, body) =>
 export const sendReply = (id) => api(`/replies/${id}/send`, { method: "POST" });
 export const getUsage = () => api("/usage");
 export const getRecentDrafts = (limit = 10) => api(`/drafts/recent?limit=${limit}`);
+
+export const getInstahyre = () => api("/instahyre");
+export const setInstahyreEnabled = (enabled) =>
+  api("/instahyre/enabled", { method: "POST", body: { enabled } });
+export const setInstahyreDryRun = (enabled) =>
+  api("/instahyre/dry-run", { method: "POST", body: { enabled } });
+export const startInstahyreDryRun = () => api("/instahyre/dry-run-now", { method: "POST" });
+export const resumeInstahyre = () => api("/instahyre/resume", { method: "POST" });

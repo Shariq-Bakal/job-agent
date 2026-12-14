@@ -240,6 +240,34 @@ India and remote jobs keep their own rules. Rules are in `backend/app/gulf.py` a
 - **Dashboard.** A "Gulf jobs" row with a count per country; Jobs and Apply manually have a
   "Where" filter (India & remote, Gulf, one country).
 
+## Instahyre clicker (optional)
+
+Clicks **Interested** (or **Apply**) on Instahyre for you. It is **OFF** by default and in
+**DRY-RUN** by default (it only logs what it would click). Code: `backend/app/instahyre.py`.
+Using automation on Instahyre can get your account limited; you turn it on at your own risk.
+
+- **Which jobs.** Only Instahyre jobs already in the database (from Instahyre alert emails)
+  that passed every filter and the scam detector, with a match score of 70 or more, no
+  "check carefully" tag, and an `instahyre.com/job-...` link.
+- **What it does.** Opens the job in its own Chrome profile (`backend/data/instahyre_profile`,
+  git-ignored), clicks the one button whose whole text is "Interested" / "Apply" / "Apply now",
+  checks that the page confirms it, and marks the job **applied (Instahyre)** (Tracker,
+  "Applied on job websites"). It never types anything: no messages, no forms, no invites, no
+  profile or settings changes.
+- **Limits.** At most 10 clicks a day, a random 2-5 minute gap between jobs, only 10:00-20:00
+  local time, one run a day at a random time (planned each night; the run needs the switch ON).
+- **Stop rules.** A CAPTCHA, a login page, an "unusual activity" message or any page it does
+  not recognise (two buttons, a question pop-up, no confirmation...) stops the run at once and
+  pauses the clicker for 7 days, with a Telegram warning and a screenshot path
+  (`backend/data/instahyre_screenshots/`). It never solves CAPTCHAs or hides that it is a
+  browser run by a program. A crash (browser closed, no network) stops the run without a pause.
+
+```bash
+cd backend
+.venv/bin/python -m app.instahyre --login        # log in yourself once, then close the window
+.venv/bin/python -m app.instahyre --dry-run-now  # one dry run (10:00-20:00, once a day)
+```
+
 ## Safety features
 
 - **DRY_RUN by default**, with a big yellow badge on the Dashboard while it's on.

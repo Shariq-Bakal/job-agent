@@ -13,6 +13,7 @@ from app.config import settings
 from app.db import create_db_and_tables
 from app.routes import applications, drafts, jobs, replies, scrape, send, stats
 from app.routes import automation as automation_routes
+from app.routes import instahyre as instahyre_routes
 from app.schemas import HealthOut, ModelState
 from app.security import ALLOWED_HOSTS, ALLOWED_ORIGINS, APP_HEADER, LocalOnlyMiddleware
 from app.timing import TimingMiddleware
@@ -78,4 +79,5 @@ app.include_router(send.router)
 app.include_router(applications.router)
 app.include_router(stats.router)
 app.include_router(automation_routes.router)
+app.include_router(instahyre_routes.router)
 app.include_router(replies.router)

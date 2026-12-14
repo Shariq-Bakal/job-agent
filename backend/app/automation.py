@@ -38,7 +38,7 @@ from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 from sqlmodel import Session, func, select
 
-from app import agent, db, inbox, llm, mailer, notify, scraper, sources
+from app import agent, db, inbox, instahyre, llm, mailer, notify, scraper, sources
 from app.config import MAX_LINKEDIN_SEARCHES, settings
 from app.models import AppState, AutomationRun, EmailDraft, Job, JobStatus, RawPost, Reply
 
@@ -608,10 +608,15 @@ def start_scheduler() -> None:
     # Other job sources: they find jobs only (new jobs with an email are drafted by the cycle)
     for group, trigger in source_triggers().items():
         scheduler.add_job(_scheduled_sources, trigger, args=[group], id=SOURCE_JOBS[group])
+    # Instahyre clicker: one random time a day; it has its own switch (app/instahyre.py)
+    scheduler.add_job(
+        instahyre.plan_day, CronTrigger(hour=0, minute=10), args=[scheduler], id=instahyre.PLAN_JOB_ID
+    )
     scheduler.start()
     with db.new_session() as session:
         _apply_switch(get_state(session, ENABLED) == "true")
     plan_linkedin_day()
+    instahyre.plan_day(scheduler)
 
 
 def stop_scheduler() -> None:
@@ -625,7 +630,8 @@ def _apply_switch(on: bool) -> None:
     if scheduler is None:
         return
     for job in scheduler.get_jobs():  # the cycle, the summary, the planner and today's scrapes
-        (job.resume if on else job.pause)()
+        if not job.id.startswith("instahyre"):  # the Instahyre clicker has its own switch
+            (job.resume if on else job.pause)()
 
 
 def set_enabled(on: bool) -> None:
