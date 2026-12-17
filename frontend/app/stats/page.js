@@ -10,7 +10,7 @@ import { getRecentDrafts, getSourceRuns, getStats, getUsage } from "@/lib/api";
 import { sourceName } from "@/lib/sources";
 import { statusLabel, statusTone } from "@/lib/status";
 
-const BAR = { green: "bg-green-500", amber: "bg-amber-500", red: "bg-red-500", grey: "bg-gray-400" };
+const BAR = { green: "bg-brand", amber: "bg-warn", red: "bg-danger", grey: "bg-gray-400" };
 
 export default function StatsPage() {
   const [data, setData] = useState(null);
@@ -82,13 +82,13 @@ function JobsByStatus({ counts, total }) {
 
 // Horizontal bars, longest = 100%. Each row: [label, number, tone].
 function BarList({ rows, empty }) {
-  if (rows.length === 0) return <p className="text-sm text-gray-500">{empty}</p>;
+  if (rows.length === 0) return <p className="text-sm text-muted">{empty}</p>;
   const max = Math.max(...rows.map(([, n]) => n));
   return (
     <ul className="space-y-2">
       {rows.map(([label, n, tone], i) => (
         <li key={i} className="grid grid-cols-[minmax(7rem,12rem)_1fr_3rem] items-center gap-3 text-sm">
-          <span className="truncate text-gray-700">{label}</span>
+          <span className="truncate text-ink">{label}</span>
           <span className="h-2.5 rounded-full bg-gray-100">
             <span
               className={`block h-2.5 rounded-full ${BAR[tone]}`}

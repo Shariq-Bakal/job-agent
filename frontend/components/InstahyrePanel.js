@@ -2,10 +2,9 @@
 // The Instahyre "Interested" clicker: ON/OFF (OFF by default), DRY-RUN (on by default),
 // today's count, the 7-day safety pause and the last actions. See backend/app/instahyre.py.
 import { useCallback, useEffect, useState } from "react";
-import { Info, Switch } from "@/components/AutomationPanel";
 import Button from "@/components/Button";
 import { ErrorBox } from "@/components/Feedback";
-import { Badge, Card } from "@/components/ui";
+import { Badge, Card, Info, Skeleton, Switch } from "@/components/ui";
 import {
   getInstahyre,
   resumeInstahyre,
@@ -53,7 +52,10 @@ export default function InstahyrePanel() {
     }
   }
 
-  if (!state) return error ? <ErrorBox error={error} onRetry={load} /> : null;
+  if (!state) {
+    if (error) return <ErrorBox error={error} onRetry={load} />;
+    return <Skeleton className="h-40 w-full rounded-2xl" />;
+  }
   const today = state.dry_run
     ? `${state.would_click_today} would-click (dry run) · ${state.clicks_today}/${state.max_per_day} real`
     : `${state.clicks_today}/${state.max_per_day} clicks`;
@@ -64,12 +66,12 @@ export default function InstahyrePanel() {
       tone={state.paused ? "red" : undefined}
       action={
         <Button
-          variant="plain"
+          variant="secondary"
           onClick={() => act("dryrun", startInstahyreDryRun)}
-          busy={busy === "dryrun"}
-          disabled={state.running}
+          busy={busy === "dryrun" || state.running}
+          busyText="Running..."
         >
-          {state.running ? "Running..." : "Dry run now"}
+          Dry run now
         </Button>
       }
     >
@@ -77,12 +79,17 @@ export default function InstahyrePanel() {
       {state.paused && (
         <div
           role="alert"
-          className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-800"
+          className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-danger/30 bg-danger-light p-3 text-sm text-danger"
         >
           <span>
             <b>Instahyre clicker stopped:</b> {state.paused}
           </span>
-          <Button variant="plain" onClick={() => act("resume", resumeInstahyre)} busy={busy === "resume"}>
+          <Button
+            variant="secondary"
+            onClick={() => act("resume", resumeInstahyre)}
+            busy={busy === "resume"}
+            busyText="Resuming..."
+          >
             Resume now
           </Button>
         </div>
@@ -118,11 +125,11 @@ export default function InstahyrePanel() {
       </dl>
       {state.log.length > 0 && (
         <details className="mt-4 text-sm">
-          <summary className="cursor-pointer font-medium text-gray-700">Last actions</summary>
+          <summary className="cursor-pointer font-medium text-ink">Last actions</summary>
           <ul className="mt-2 space-y-1">
             {state.log.map((entry, i) => (
-              <li key={`${entry.at}-${i}`} className="text-gray-700">
-                <span className="text-gray-500">{formatTime(entry.at)}</span> · {entry.action}
+              <li key={`${entry.at}-${i}`} className="text-ink">
+                <span className="text-muted">{formatTime(entry.at)}</span> · {entry.action}
                 {entry.role && ` · ${entry.role}`}
                 {entry.company && ` at ${entry.company}`}
                 {entry.detail && ` · ${entry.detail}`}

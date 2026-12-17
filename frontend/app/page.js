@@ -1,12 +1,9 @@
 "use client";
-import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
-import AutomationPanel, { PausedAlerts } from "@/components/AutomationPanel";
-import InstahyrePanel from "@/components/InstahyrePanel";
-import Button from "@/components/Button";
+import { AutomationSwitch, PausedAlerts } from "@/components/AutomationPanel";
 import { DryRunBadge, ErrorBox } from "@/components/Feedback";
-import { Badge, Card, Metric, Skeleton } from "@/components/ui";
-import { GULF_COUNTRIES } from "@/lib/region";
+import ManualSteps from "@/components/ManualSteps";
+import { Metric, PageHeader, Skeleton, TextLink } from "@/components/ui";
 import {
   getAutomation,
   getDraftBatchStatus,
@@ -16,19 +13,14 @@ import {
   resumeAutomation,
   runAutomationNow,
   setAutomationEnabled,
-  setLinkedInEnabled,
-  startDraftBatch,
-  startScrape,
-  startSending,
-  stopSending,
 } from "@/lib/api";
-import { sourceName } from "@/lib/sources";
+import { GULF_COUNTRIES } from "@/lib/region";
 import useAutoRefresh from "@/lib/useAutoRefresh";
 
 const REFRESH_MS = 30_000; // always, quietly in the background
 const BUSY_REFRESH_MS = 3_000; // while a scrape, draft batch or send is running
 
-export default function Dashboard() {
+export default function Home() {
   const [data, setData] = useState(null); // { stats, scrape, batch, send, auto }
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(null); // which button is waiting for the server
@@ -66,15 +58,24 @@ export default function Dashboard() {
   }
 
   if (!data) {
-    return error ? <ErrorBox error={error} onRetry={refresh} /> : <DashboardSkeleton />;
+    return (
+      <>
+        <PageHeader title="Home">Today at a glance.</PageHeader>
+        {error ? <ErrorBox error={error} onRetry={refresh} /> : <HomeSkeleton />}
+      </>
+    );
   }
-  const { stats, scrape, batch, send, auto } = data;
+  const { stats, auto } = data;
   const counts = stats.jobs_by_status;
   const toReview = (counts.drafted || 0) + (counts.needs_review || 0);
+  const foundToday = Object.values(stats.found_today_by_source).reduce((sum, n) => sum + n, 0);
+  const replies = (counts.replied || 0) + (counts.interview || 0);
 
   return (
-    <div className="space-y-5">
-      <DryRunBadge dryRun={stats.dry_run} />
+    <div className="space-y-6">
+      <PageHeader title="Home" action={<DryRunBadge dryRun={stats.dry_run} />}>
+        Today at a glance.
+      </PageHeader>
       <ErrorBox error={error} onRetry={refresh} />
       <PausedAlerts
         auto={auto}
@@ -82,125 +83,66 @@ export default function Dashboard() {
         onResume={(what) => run(`resume-${what}`, () => resumeAutomation(what))}
       />
 
-      <section
-        aria-label="Today at a glance"
-        className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6"
-      >
-        <Metric
-          label="Needs your review"
-          value={toReview}
-          tone={toReview ? "amber" : undefined}
-          hint="drafts to approve or edit"
-          href="/jobs?status=needs_review"
-        />
-        <Metric
-          label="Ready to send"
-          value={counts.approved}
-          tone={counts.approved ? "green" : undefined}
-          hint="approved"
-          href="/jobs?status=approved"
-        />
-        <Metric
-          label="Sent today"
-          value={stats.sent_today}
-          hint={`of ${stats.daily_limit} a day`}
-          tone="green"
-        />
-        <Metric
-          label="Interviews"
-          value={counts.interview}
-          tone={counts.interview ? "green" : undefined}
-          hint={`${counts.replied || 0} other replies`}
-          href="/replies"
-        />
-        <Metric
-          label="Apply manually"
-          value={stats.apply_manually_recent}
-          tone={stats.apply_manually_recent ? "amber" : undefined}
-          hint="website jobs, last 14 days"
-          href="/apply"
-        />
-        <Metric
-          label="Follow-ups due"
-          value={stats.followups_due}
-          hint="sent with the next run"
-          href="/tracker"
-        />
-      </section>
-
-      <GulfJobs byCountry={stats.gulf_by_country || {}} />
-
-      <AutomationPanel
+      <AutomationSwitch
         auto={auto}
         busy={busy}
         onToggle={(on) => run("toggle", () => setAutomationEnabled(on))}
-        onLinkedIn={(on) => run("linkedin", () => setLinkedInEnabled(on))}
         onRunNow={() => run("runnow", runAutomationNow)}
       />
 
-      <InstahyrePanel />
+      <section aria-label="Today at a glance" className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <Metric
+          label="Emails sent today"
+          value={`${stats.sent_today}/${stats.daily_limit}`}
+          tone={stats.sent_today ? "green" : undefined}
+          hint={`${stats.remaining_today} left today`}
+          href="/tracker"
+        />
+        <Metric
+          label="Jobs found"
+          value={foundToday}
+          hint={`today · ${stats.total_jobs} in total`}
+          href="/jobs"
+        />
+        <Metric
+          label="Waiting for review"
+          value={toReview}
+          tone={toReview ? "amber" : undefined}
+          hint={toReview ? "drafts to check" : "all done"}
+          href="/drafts"
+        />
+        <Metric
+          label="Replies"
+          value={replies}
+          tone={replies ? "green" : undefined}
+          hint={counts.interview === 1 ? "1 interview" : `${counts.interview || 0} interviews`}
+          href="/replies"
+        />
+      </section>
 
-      <div className="grid gap-4 md:grid-cols-3">
-        <Card title="1. Find jobs on LinkedIn">
-          <Button
-            onClick={() => run("scrape", startScrape)}
-            busy={busy === "scrape"}
-            disabled={scrape.running}
-          >
-            {scrape.running ? "Scraping..." : "Start scraping"}
-          </Button>
-          <ScrapeProgress s={scrape} />
-        </Card>
-        <Card title="2. Draft emails with AI">
-          <Button
-            onClick={() => run("batch", () => startDraftBatch(10))}
-            busy={busy === "batch"}
-            disabled={batch.running || !counts.new}
-          >
-            {batch.running ? "Drafting..." : "Draft 10 new jobs"}
-          </Button>
-          <BatchProgress b={batch} />
-        </Card>
-        <Card title="3. Send approved emails">
-          <div className="flex gap-2">
-            <Button
-              variant="success"
-              onClick={() => run("send", startSending)}
-              busy={busy === "send"}
-              disabled={send.running || !counts.approved}
-            >
-              {send.running ? "Sending..." : "Send approved"}
-            </Button>
-            {send.running && (
-              <Button variant="danger" onClick={() => run("stop", stopSending)} busy={busy === "stop"}>
-                Stop
-              </Button>
-            )}
-          </div>
-          <SendProgress s={send} />
-        </Card>
-      </div>
+      <MoreNumbers stats={stats} />
 
-      <Card
-        title="Found today"
-        action={
-          <Link href="/stats" className="text-sm text-blue-700 hover:underline">
-            All stats →
-          </Link>
-        }
-      >
-        {Object.keys(stats.found_today_by_source).length === 0 ? (
-          <p className="text-sm text-gray-500">No new jobs yet today.</p>
-        ) : (
-          <div className="flex flex-wrap gap-2">
-            {Object.entries(stats.found_today_by_source).map(([source, n]) => (
-              <Badge key={source} tone="grey">
-                {sourceName(source)}: <b className="ml-1">{n}</b>
-              </Badge>
-            ))}
-          </div>
-        )}
-      </Card>
+      <ManualSteps data={data} busy={busy} run={run} />
+    </div>
+  );
+}
+
+// Smaller links under the big cards: website jobs, follow-ups and Gulf jobs per country.
+function MoreNumbers({ stats }) {
+  const gulf = stats.gulf_by_country || {};
+  const gulfTotal = Object.values(gulf).reduce((sum, n) => sum + n, 0);
+  return (
+    <div className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
+      <TextLink href="/apply">Apply on website: {stats.apply_manually_recent}</TextLink>
+      <TextLink href="/tracker">Follow-ups due: {stats.followups_due}</TextLink>
+      <nav aria-label="Gulf jobs" className="flex flex-wrap gap-x-4 gap-y-2">
+        <TextLink href="/jobs?region=gulf">Gulf jobs: {gulfTotal}</TextLink>
+        {GULF_COUNTRIES.map((country) => (
+          <TextLink key={country} href={`/jobs?country=${encodeURIComponent(country)}`}>
+            {country}: {gulf[country] || 0}
+          </TextLink>
+        ))}
+      </nav>
     </div>
   );
 }
@@ -216,86 +158,16 @@ async function loadAll() {
   return { stats, scrape, batch, send, auto };
 }
 
-function DashboardSkeleton() {
+function HomeSkeleton() {
   return (
-    <div role="status" aria-label="Loading the Dashboard" className="space-y-5">
-      <Skeleton className="h-14 w-full rounded-xl" />
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
-        {Array.from({ length: 6 }, (_, i) => (
-          <Skeleton key={i} className="h-24 rounded-xl" />
+    <div role="status" aria-label="Loading Home" className="space-y-6">
+      <Skeleton className="h-36 w-full rounded-2xl" />
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        {Array.from({ length: 4 }, (_, i) => (
+          <Skeleton key={i} className="h-32 rounded-2xl" />
         ))}
       </div>
-      <Skeleton className="h-40 w-full rounded-xl" />
+      <Skeleton className="h-48 w-full rounded-2xl" />
     </div>
-  );
-}
-
-function Line({ label, value }) {
-  return (
-    <div>
-      <span className="text-gray-500">{label}:</span> {value}
-    </div>
-  );
-}
-
-function ScrapeProgress({ s }) {
-  if (!s.running && !s.started_at) return <p className="mt-2 text-sm text-gray-500">Not run yet.</p>;
-  return (
-    <div className="mt-2 space-y-0.5 text-sm">
-      {s.running && <Line label="Searching" value={s.current_search || "starting..."} />}
-      <Line label="Searches" value={`${s.searches_done} / ${s.searches_total}`} />
-      <Line label="Posts found" value={s.posts_found} />
-      <Line label="Jobs created" value={s.jobs_created} />
-      <Line label="Rejected / duplicates" value={`${s.rejected} / ${s.duplicates}`} />
-      {s.error && <p className="text-red-700">{s.error}</p>}
-    </div>
-  );
-}
-
-function BatchProgress({ b }) {
-  if (!b.running && !b.started_at) return <p className="mt-2 text-sm text-gray-500">Not run yet.</p>;
-  return (
-    <div className="mt-2 space-y-0.5 text-sm">
-      <Line label="Progress" value={`${b.done} / ${b.total}`} />
-      <Line label="Drafted / rejected by AI / failed" value={`${b.drafted} / ${b.rejected} / ${b.failed}`} />
-      {b.error && <p className="text-red-700">{b.error}</p>}
-    </div>
-  );
-}
-
-function SendProgress({ s }) {
-  return (
-    <div className="mt-2 space-y-0.5 text-sm">
-      <Line label="Sent today" value={`${s.sent_today} (remaining ${s.remaining_today})`} />
-      {s.running && <Line label="Now sending to" value={s.current_email || "waiting (random delay)..."} />}
-      {s.started_at && (
-        <Line label="This run" value={`${s.sent} sent, ${s.bounced} bounced, ${s.skipped.length} skipped`} />
-      )}
-      {s.stopped_reason && <p className="text-amber-800">Stopped: {s.stopped_reason}</p>}
-      {s.errors?.map((e, i) => (
-        <p key={i} className="text-xs text-red-700">
-          {e}
-        </p>
-      ))}
-    </div>
-  );
-}
-
-// Gulf mode: jobs in the UAE, Saudi Arabia and Qatar that passed the filters, per country.
-function GulfJobs({ byCountry }) {
-  const total = Object.values(byCountry).reduce((sum, n) => sum + n, 0);
-  return (
-    <section aria-label="Gulf jobs" className="grid grid-cols-2 gap-3 md:grid-cols-4">
-      <Metric label="Gulf jobs" value={total} hint="UAE, Saudi Arabia, Qatar" href="/jobs?region=gulf" />
-      {GULF_COUNTRIES.map((country) => (
-        <Metric
-          key={country}
-          label={country}
-          value={byCountry[country] || 0}
-          hint="Tier 1 developer jobs first"
-          href={`/jobs?country=${encodeURIComponent(country)}`}
-        />
-      ))}
-    </section>
   );
 }

@@ -8,11 +8,11 @@ const model = (label) => (label ? label.split(":").slice(1).join(":") : "—"); 
 export default function RecentDrafts({ drafts }) {
   if (!drafts?.length) return null;
   return (
-    <div className="space-y-2 rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
+    <div className="space-y-2 rounded-2xl border border-line bg-surface p-4 shadow-sm">
       <h2 className="font-semibold">Recent drafts</h2>
       <div className="overflow-x-auto">
         <table className="w-full min-w-[560px] text-left text-sm">
-          <thead className="text-gray-500">
+          <thead className="text-muted">
             <tr>
               {["Job", "Status", "Written by", "Reviewed by", "Score", "Tokens"].map((h) => (
                 <th key={h} className="py-1 pr-3 font-medium">
@@ -23,9 +23,9 @@ export default function RecentDrafts({ drafts }) {
           </thead>
           <tbody>
             {drafts.map((d) => (
-              <tr key={d.job_id} className="border-t">
+              <tr key={d.job_id} className="border-t border-line">
                 <td className="py-1 pr-3">
-                  <Link href={`/jobs/${d.job_id}`} className="text-blue-700 hover:underline">
+                  <Link href={`/jobs/${d.job_id}`} className="text-brand-dark hover:underline">
                     {d.role || "Unknown role"}
                     {d.company ? ` · ${d.company}` : ""}
                   </Link>{" "}

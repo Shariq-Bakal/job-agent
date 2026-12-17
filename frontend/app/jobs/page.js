@@ -4,7 +4,7 @@ import { Suspense, useEffect, useState } from "react";
 import { ErrorBox } from "@/components/Feedback";
 import JobTable from "@/components/JobTable";
 import Pagination from "@/components/Pagination";
-import { ChoiceGroup, EmptyState, PageHeader, SkeletonList } from "@/components/ui";
+import { ChoiceGroup, EmptyState, PageHeader, SkeletonList, TextLink } from "@/components/ui";
 import { getJobs } from "@/lib/api";
 import { REGIONS, regionFromParams } from "@/lib/region";
 import { statusLabel } from "@/lib/status";
@@ -23,7 +23,7 @@ const TABS = [
   "rejected",
   "bounced",
   "",
-].map((value) => ({ value, label: value ? statusLabel(value) : "all" }));
+].map((value) => ({ value, label: value ? statusLabel(value) : "All" }));
 const LIMIT = 20;
 
 // useSearchParams needs a Suspense boundary in Next.js.
@@ -72,7 +72,7 @@ function JobsPage() {
 
   return (
     <div className="space-y-4">
-      <PageHeader title="Jobs">
+      <PageHeader title="Jobs" action={<TextLink href="/apply">Apply on website →</TextLink>}>
         Every job the agent found. Click one to see the post and the email.
       </PageHeader>
       <ChoiceGroup
@@ -98,8 +98,8 @@ function JobsPage() {
       {data && (
         <div className={`transition-opacity ${loading ? "opacity-60" : ""}`}>
           {data.items.length === 0 ? (
-            <EmptyState title={`No ${tab ? statusLabel(tab) : ""} jobs.`}>
-              Try another tab or place.
+            <EmptyState title={tab ? `No jobs in "${statusLabel(tab)}".` : "No jobs yet."}>
+              Try another tab or place. New jobs appear after the next run.
             </EmptyState>
           ) : (
             <JobTable jobs={data.items} />

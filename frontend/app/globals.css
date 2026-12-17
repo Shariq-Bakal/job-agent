@@ -1,5 +1,41 @@
 @import "tailwindcss";
 
+/* ------------------------------------------------------------------
+   THE COLOURS: change them here, and only here.
+   Green = buttons, the current page, success. Red only for errors,
+   amber only for warnings. Everything else is white and grey.
+   ------------------------------------------------------------------ */
+:root {
+  --brand: #16a34a; /* main green: buttons, current menu item, success */
+  --brand-dark: #15803d; /* hover / pressed green, green text on white */
+  --brand-light: #dcfce7; /* light green highlights */
+  --page: #f8faf9; /* page background (very light) */
+  --surface: #ffffff; /* cards */
+  --ink: #1f2937; /* main text */
+  --muted: #6b7280; /* secondary text */
+  --line: #e5e7eb; /* borders */
+  --danger: #dc2626; /* errors only */
+  --danger-light: #fef2f2;
+  --warn: #b45309; /* warnings only (amber) */
+  --warn-light: #fffbeb;
+}
+
+/* Tailwind class names for the colours above: bg-brand, text-ink, border-line, ... */
+@theme inline {
+  --color-brand: var(--brand);
+  --color-brand-dark: var(--brand-dark);
+  --color-brand-light: var(--brand-light);
+  --color-page: var(--page);
+  --color-surface: var(--surface);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-danger: var(--danger);
+  --color-danger-light: var(--danger-light);
+  --color-warn: var(--warn);
+  --color-warn-light: var(--warn-light);
+}
+
 body {
   font-family:
     system-ui,
@@ -8,4 +44,27 @@ body {
     Roboto,
     Arial,
     sans-serif;
+}
+
+/* A short, light fade when a page or card appears. */
+@keyframes fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.fade-in {
+  animation: fade-in 0.2s ease-out both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .fade-in {
+    animation: none;
+  }
+  * {
+    transition: none !important;
+  }
 }

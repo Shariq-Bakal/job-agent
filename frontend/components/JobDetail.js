@@ -107,17 +107,19 @@ export default function JobDetail({ id }) {
 
   return (
     <div className="space-y-4">
-      <Link href="/jobs" className="text-sm text-blue-700 hover:underline">
+      <Link href="/jobs" className="text-sm text-brand-dark hover:underline">
         ← All jobs
       </Link>
       <header className="space-y-1">
         <div className="flex flex-wrap items-center gap-3">
-          <h1 className="text-2xl font-bold tracking-tight">{job.role || "Unknown role"}</h1>
+          <h1 className="text-2xl font-bold tracking-tight text-ink sm:text-3xl">
+            {job.role || "Unknown role"}
+          </h1>
           <StatusBadge status={job.status} />
           <GulfBadge job={job} />
           <JobTags tags={job.tags} />
         </div>
-        <p className="text-sm text-gray-600">
+        <p className="text-sm text-muted">
           {[
             job.company,
             job.location,
@@ -129,16 +131,16 @@ export default function JobDetail({ id }) {
         </p>
         {job.email && <p className="font-mono text-sm">{job.email}</p>}
         {job.reject_reason && (
-          <p className="text-sm text-gray-600">
-            {job.status === "needs_review" ? "Not auto-sent because" : "Reason"}: {job.reject_reason}
+          <p className="text-sm text-muted">
+            {job.status === "needs_review" ? "Waiting for you because" : "Reason"}: {job.reject_reason}
           </p>
         )}
       </header>
 
-      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
+      <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-line bg-surface p-3 shadow-sm">
         <Button
-          variant="success"
           busy={busy === "approve"}
+          busyText="Approving..."
           disabled={!v2 || locked || Boolean(busy) || (job.status === "approved" && !dirty)}
           onClick={() =>
             changeStatus(
@@ -155,8 +157,9 @@ export default function JobDetail({ id }) {
           {dirty ? "Save & Approve" : "Approve"}
         </Button>
         <Button
-          variant="plain"
+          variant="secondary"
           busy={busy === "save"}
+          busyText="Saving..."
           disabled={!dirty || locked || Boolean(busy)}
           onClick={save}
         >
@@ -165,6 +168,7 @@ export default function JobDetail({ id }) {
         <Button
           variant="danger"
           busy={busy === "reject"}
+          busyText="Rejecting..."
           disabled={locked || job.status === "rejected" || Boolean(busy)}
           onClick={() =>
             changeStatus(
@@ -178,19 +182,23 @@ export default function JobDetail({ id }) {
           Reject
         </Button>
         <Button
-          variant="plain"
+          variant="secondary"
           busy={busy === "rerun"}
+          busyText="AI is writing..."
           disabled={locked || oldScript || Boolean(busy) || job.status === "apply_manually"}
           onClick={rerun}
         >
           Re-run AI
         </Button>
-        {busy === "rerun" && <span className="text-sm text-gray-500">This can take ~30 seconds…</span>}
-        {dirty && !busy && <span className="text-sm text-amber-800">You have unsaved changes.</span>}
+        {busy === "rerun" && <span className="text-sm text-muted">This can take about 30 seconds.</span>}
+        {dirty && !busy && <span className="text-sm text-warn">You have changes that are not saved.</span>}
       </div>
       <ErrorBox error={error} />
       {notice && (
-        <p role="status" className="rounded-lg bg-green-50 p-2 text-sm text-green-800">
+        <p
+          role="status"
+          className="fade-in rounded-lg bg-brand-light p-3 text-sm font-medium text-brand-dark"
+        >
           {notice}
         </p>
       )}
@@ -210,9 +218,9 @@ export default function JobDetail({ id }) {
             readOnly={locked}
           />
           {v1 && (
-            <details className="mt-4 border-t pt-3">
-              <summary className="cursor-pointer text-sm font-medium text-gray-700">
-                First draft (V1, before the review)
+            <details className="mt-4 border-t border-line pt-3">
+              <summary className="cursor-pointer text-sm font-medium text-ink">
+                First draft (before the second AI checked it)
               </summary>
               <div className="mt-2">
                 <DraftView draft={v1} />
@@ -226,7 +234,7 @@ export default function JobDetail({ id }) {
 }
 
 function PostView({ job, post }) {
-  const linkStyle = "text-blue-700 hover:underline";
+  const linkStyle = "text-brand-dark hover:underline";
   return (
     <div className="space-y-3">
       {job.apply_url && (
@@ -234,20 +242,20 @@ function PostView({ job, post }) {
           href={job.apply_url}
           target="_blank"
           rel="noopener noreferrer"
-          className="inline-flex rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700"
+          className="inline-flex rounded-lg bg-brand px-3 py-1.5 text-sm font-medium text-white hover:bg-brand-dark"
         >
           Open the job and apply ↗<span className="sr-only"> (opens in a new tab)</span>
         </a>
       )}
       {!post ? (
-        <p className="text-sm text-gray-500">
+        <p className="text-sm text-muted">
           {job.status === "apply_manually"
             ? "No recruiter email in this job: apply on the website."
             : "Added by hand, no post saved."}
         </p>
       ) : (
         <>
-          <p className="text-sm text-gray-600">
+          <p className="text-sm text-muted">
             {post.author_url?.startsWith("https://www.linkedin.com/") ? (
               <a href={post.author_url} target="_blank" rel="noreferrer" className={linkStyle}>
                 {post.author || "Author"} ↗
@@ -275,10 +283,10 @@ function DetailSkeleton() {
   return (
     <div role="status" aria-label="Loading the job" className="space-y-4">
       <Skeleton className="h-8 w-1/2" />
-      <Skeleton className="h-12 w-full rounded-xl" />
+      <Skeleton className="h-12 w-full rounded-2xl" />
       <div className="grid gap-4 lg:grid-cols-2">
-        <Skeleton className="h-80 rounded-xl" />
-        <Skeleton className="h-80 rounded-xl" />
+        <Skeleton className="h-80 rounded-2xl" />
+        <Skeleton className="h-80 rounded-2xl" />
       </div>
     </div>
   );

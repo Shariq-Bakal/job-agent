@@ -26,13 +26,13 @@ export function ToastProvider({ children }) {
         {toast && (
           <div
             key={toast.id}
-            className="pointer-events-auto flex items-center gap-4 rounded-xl bg-gray-900 px-4 py-2 text-sm text-white shadow-lg"
+            className="pointer-events-auto flex items-center gap-4 rounded-2xl bg-ink px-4 py-3 text-sm text-white shadow-lg"
           >
             <span>{toast.text}</span>
             {toast.action && (
               <button
                 type="button"
-                className="font-semibold text-amber-300 hover:underline"
+                className="font-semibold text-brand-light hover:underline"
                 onClick={() => {
                   toast.action.onClick();
                   setToast(null);

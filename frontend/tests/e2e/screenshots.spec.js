@@ -6,7 +6,9 @@ import { test } from "@playwright/test";
 test.skip(!process.env.SCREENSHOTS, "only with npm run screenshots");
 
 const PAGES = [
-  ["dashboard", "/", "Automatic mode"],
+  ["home", "/", "Emails sent today"],
+  ["drafts", "/drafts", "Full Stack Developer"],
+  ["settings", "/settings", "Emails per day (max)"],
   ["jobs", "/jobs?status=drafted", "React Developer"],
   ["job-detail", "/jobs/1", "Your email"],
   ["apply-manually", "/apply", "Zeta Software"],
@@ -23,6 +25,10 @@ for (const [name, path, waitFor] of PAGES) {
   test(name, async ({ page }, info) => {
     await page.goto(path);
     await page.getByText(waitFor).locator("visible=true").first().waitFor();
-    await page.screenshot({ path: `../docs/screenshots/${name}-${info.project.name}.png`, fullPage: true });
+    await page.screenshot({
+      path: `../docs/screenshots/${name}-${info.project.name}.png`,
+      fullPage: true,
+      animations: "disabled",
+    });
   });
 }

@@ -7,7 +7,7 @@ import GulfBadge from "@/components/GulfBadge";
 import JobTags from "@/components/JobTags";
 import Pagination from "@/components/Pagination";
 import { useToast } from "@/components/Toast";
-import { Badge, ChoiceGroup, EmptyState, PageHeader, Select, SkeletonList } from "@/components/ui";
+import { Badge, ChoiceGroup, EmptyState, PageHeader, Select, SkeletonList, TextLink } from "@/components/ui";
 import { getCoverNote, getManualJobs, updateJob } from "@/lib/api";
 import { isToday, postedLabel } from "@/lib/dates";
 import { REGIONS } from "@/lib/region";
@@ -97,9 +97,9 @@ export default function ApplyManuallyPage() {
 
   return (
     <div className="space-y-4">
-      <PageHeader title="Apply manually">
-        Jobs from career pages, job boards and alert emails with no recruiter email. Open the job, apply on
-        the website (copy the cover note if the form asks for one), then click <b>I applied</b>.
+      <PageHeader title="Apply on website" action={<TextLink href="/jobs">← All jobs</TextLink>}>
+        Jobs with no recruiter email. Open the job, apply on the website (copy the cover note if the form asks
+        for one), then click <b>I applied</b>.
       </PageHeader>
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <ChoiceGroup label="Posted within" options={RANGES} value={days} onChange={choose(setDays)} />
@@ -143,11 +143,11 @@ function ManualJob({ job, onMark, onError }) {
   }
 
   return (
-    <li className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
+    <li className="rounded-2xl border border-line bg-surface p-4 shadow-sm">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <Link href={`/jobs/${job.id}`} className="font-semibold text-gray-900 hover:underline">
+            <Link href={`/jobs/${job.id}`} className="font-semibold text-ink hover:underline">
               {job.role || "Unknown role"}
             </Link>
             {job.match_score != null && (
@@ -160,13 +160,13 @@ function ManualJob({ job, onMark, onError }) {
             )}
             <GulfBadge job={job} />
             {job.posted_at && isToday(job.posted_at) && <Badge tone="green">New today</Badge>}
-            {!job.posted_at && <Badge tone="grey">date unknown</Badge>}
+            {!job.posted_at && <Badge tone="grey">Date unknown</Badge>}
             <JobTags tags={job.tags} />
           </div>
-          <p className="text-sm text-gray-600">
+          <p className="text-sm text-muted">
             {job.company || "–"} · {job.location || "location not given"}
           </p>
-          <p className="text-xs text-gray-500">
+          <p className="text-xs text-muted">
             {sourceName(job.source)}
             {job.posted_at && <> · posted {postedLabel(job.posted_at)}</>}
             {job.technology && <> · {job.technology}</>}
@@ -178,18 +178,18 @@ function ManualJob({ job, onMark, onError }) {
               href={job.apply_url}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+              className="inline-flex min-h-9 items-center justify-center rounded-lg border border-line bg-surface px-4 py-2 text-sm font-semibold text-ink hover:bg-brand-light focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
             >
               Open job ↗<span className="sr-only"> (opens in a new tab)</span>
             </a>
           )}
-          <Button variant="plain" onClick={copyNote}>
+          <Button variant="secondary" onClick={copyNote} busyText="Copying...">
             {copied ? "Copied ✓" : "Copy cover note"}
           </Button>
-          <Button variant="success" onClick={() => onMark(job, "applied")}>
+          <Button onClick={() => onMark(job, "applied")} busyText="Saving...">
             I applied
           </Button>
-          <Button variant="plain" onClick={() => onMark(job, "skipped")}>
+          <Button variant="secondary" onClick={() => onMark(job, "skipped")} busyText="Skipping...">
             Skip
           </Button>
         </div>

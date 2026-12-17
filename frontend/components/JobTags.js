@@ -11,8 +11,8 @@ export default function JobTags({ tags }) {
           key={tag}
           className={`rounded border px-1.5 text-xs ${
             GOOD_TAGS.has(tag)
-              ? "border-green-300 bg-green-50 text-green-900"
-              : "border-amber-300 bg-amber-50 text-amber-900"
+              ? "border-brand/30 bg-brand-light text-brand-dark"
+              : "border-warn/30 bg-warn-light text-warn"
           }`}
         >
           {tag}

@@ -11,16 +11,16 @@ export default function UsagePanel({ usage }) {
   const label = (model) => model;
   const exhausted = usage.models.filter((m) => m.state === "exhausted" || m.state === "gone");
   return (
-    <div className="space-y-3 rounded-xl border border-gray-200 bg-white p-4 shadow-sm">
+    <div className="space-y-3 rounded-2xl border border-line bg-surface p-4 shadow-sm">
       <h2 className="font-semibold">AI models & usage: {fmt(usage.today_total)} tokens today</h2>
       {exhausted.length > 0 && (
-        <p className="rounded-lg bg-amber-50 p-2 text-sm text-amber-900">
+        <p className="rounded-lg bg-warn-light p-2 text-sm text-warn">
           {exhausted.length} model(s) unavailable right now; the next model in the chain is used.
         </p>
       )}
       <div className="overflow-x-auto">
         <table className="w-full min-w-[520px] text-left text-sm">
-          <thead className="text-gray-500">
+          <thead className="text-muted">
             <tr>
               {["Model (in chain order)", "Role", "State", "Until"].map((h) => (
                 <th key={h} className="py-1 pr-3 font-medium">
@@ -31,7 +31,7 @@ export default function UsagePanel({ usage }) {
           </thead>
           <tbody>
             {usage.models.map((m) => (
-              <tr key={m.spec} className="border-t" title={m.reason || ""}>
+              <tr key={m.spec} className="border-t border-line" title={m.reason || ""}>
                 <td className="py-1 pr-3 font-mono text-xs">{m.spec}</td>
                 <td className="py-1 pr-3">{m.roles.join(", ")}</td>
                 <td className="py-1 pr-3">
@@ -45,10 +45,10 @@ export default function UsagePanel({ usage }) {
       </div>
       <div className="text-sm font-medium">Tokens today</div>
       {usage.today.length === 0 ? (
-        <p className="text-sm text-gray-500">No AI calls today.</p>
+        <p className="text-sm text-muted">No AI calls today.</p>
       ) : (
         <table className="w-full text-left text-sm">
-          <thead className="text-gray-500">
+          <thead className="text-muted">
             <tr>
               {["Model", "Requests", "Input", "Output", "Total"].map((h) => (
                 <th key={h} className="py-1 pr-3 font-medium">
@@ -59,7 +59,7 @@ export default function UsagePanel({ usage }) {
           </thead>
           <tbody>
             {usage.today.map((row) => (
-              <tr key={row.model} className="border-t">
+              <tr key={row.model} className="border-t border-line">
                 <td className="py-1 pr-3 font-mono text-xs">{label(row.model)}</td>
                 <td className="py-1 pr-3">{fmt(row.requests)}</td>
                 <td className="py-1 pr-3">{fmt(row.prompt_tokens)}</td>
@@ -71,8 +71,8 @@ export default function UsagePanel({ usage }) {
         </table>
       )}
       {usage.days.length > 0 && (
-        <div className="flex flex-wrap gap-3 text-xs text-gray-600">
-          <span className="text-gray-500">Last days:</span>
+        <div className="flex flex-wrap gap-3 text-xs text-muted">
+          <span className="text-muted">Last days:</span>
           {usage.days.map((d) => (
             <span key={d.day}>
               {d.day}: <b>{fmt(d.total_tokens)}</b> ({d.requests} calls)

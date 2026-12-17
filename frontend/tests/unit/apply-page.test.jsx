@@ -69,10 +69,10 @@ describe("Apply manually page", () => {
     expect(screen.getByRole("button", { name: "14 days" })).toHaveAttribute("aria-pressed", "true");
   });
 
-  it("a job without a date or details still shows, marked 'date unknown'", async () => {
+  it("a job without a date or details still shows, marked 'Date unknown'", async () => {
     page();
     const second = await card("Unknown role");
-    expect(within(second).getByText("date unknown")).toBeInTheDocument();
+    expect(within(second).getByText("Date unknown")).toBeInTheDocument();
     expect(within(second).queryByRole("link", { name: /Open job/ })).toBeNull();
   });
 
@@ -117,7 +117,7 @@ describe("Apply manually page", () => {
     page();
     const first = await card("React Developer");
     await userEvent.click(within(first).getByRole("button", { name: "Skip" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("The backend is not answering.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("The app's server is not answering.");
     expect(screen.getByText("React Developer")).toBeInTheDocument();
   });
 
@@ -140,8 +140,10 @@ describe("Apply manually page", () => {
 
     getManualJobs.mockRejectedValueOnce(new Error("Request failed (HTTP 500)"));
     page();
-    expect(await screen.findByText("Request failed (HTTP 500)")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    // plain words first; the technical text only under "Details"
+    expect(await screen.findByText("The server had a problem.")).toBeInTheDocument();
+    expect(screen.getByText("Request failed (HTTP 500)").closest("details")).not.toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(screen.getByText("React Developer")).toBeInTheDocument());
   });
 });

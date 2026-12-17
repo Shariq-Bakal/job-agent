@@ -17,11 +17,11 @@ export default function SourcesPanel({ lastRuns }) {
   return (
     <Card title="Last check of each website">
       {rows.length === 0 ? (
-        <p className="text-sm text-gray-500">No website has been checked yet.</p>
+        <p className="text-sm text-muted">No website has been checked yet.</p>
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full min-w-[720px] text-left text-sm">
-            <thead className="text-gray-500">
+            <thead className="text-muted">
               <tr>
                 {["Source", "When", ...COLUMNS.map(([, h]) => h)].map((h) => (
                   <th key={h} scope="col" className="py-1 pr-3 font-medium">
@@ -32,11 +32,11 @@ export default function SourcesPanel({ lastRuns }) {
             </thead>
             <tbody>
               {rows.map(([source, r]) => (
-                <tr key={source} className="border-t">
+                <tr key={source} className="border-t border-line">
                   <td className="py-1 pr-3">{sourceName(source)}</td>
                   <td className="py-1 pr-3 whitespace-nowrap">{formatTime(r.at)}</td>
                   {r.error ? (
-                    <td colSpan={COLUMNS.length} className="py-1 pr-3 text-red-700">
+                    <td colSpan={COLUMNS.length} className="py-1 pr-3 text-danger">
                       {r.error}
                     </td>
                   ) : (
