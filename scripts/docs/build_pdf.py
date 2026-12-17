@@ -1,15 +1,19 @@
 """Markdown -> A4 PDF with a table of contents (real page numbers), page numbers in the footer,
 Mermaid diagrams as PNG images, 11pt body text and monospace code.
 
-    make docs   (or: backend/.venv/bin/python scripts/docs/build_pdf.py IN.md OUT.pdf)
+    make docs   (or: backend/.venv/bin/python scripts/docs/build_pdf.py IN.md OUT.pdf
+                 [--title "Footer title"] [--cover FILE.html])
+--title: the text at the bottom left of every page; --cover: HTML shown on the cover under
+the subtitle (default: the 3-day plan).
 """
 
+import argparse
 import base64
 import json
 import re
 import subprocess
-import sys
 import tempfile
+from html import escape as html_escape
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
@@ -71,8 +75,14 @@ PAGE = """<!doctype html><html><head><meta charset="utf-8">
 <script src="file://{node}/mermaid/dist/mermaid.min.js"></script>
 </body></html>"""
 
+DEFAULT_TITLE = "Understand Job Agent in 3 Days"
+DEFAULT_COVER = """<b>Day 1</b>: Python for JS developers, settings, data, FastAPI<br>
+    <b>Day 2</b>: scraper, filters, AI client, AI pipeline (with Big-O)<br>
+    <b>Day 3</b>: sending, scheduler, replies, routes, frontend, tests<br>
+    <b>Then</b>: interview questions, glossary, answers"""
+
 RENDER_JS = r"""
-async (md) => {
+async ([md, coverHtml]) => {
   const doc = document.getElementById("doc");
   doc.innerHTML = marked.parse(md, { gfm: true });
 
@@ -82,10 +92,7 @@ async (md) => {
   const cover = document.createElement("section");
   cover.className = "cover";
   cover.innerHTML = `<h1>${h1.innerHTML}</h1><div class="sub">${sub.innerHTML}</div>
-    <div class="days"><b>Day 1</b>: Python for JS developers, settings, data, FastAPI<br>
-    <b>Day 2</b>: scraper, filters, AI client, AI pipeline (with Big-O)<br>
-    <b>Day 3</b>: sending, scheduler, replies, routes, frontend, tests<br>
-    <b>Then</b>: interview questions, glossary, answers</div><div class="howto"></div>`;
+    <div class="days">${coverHtml}</div><div class="howto"></div>`;
   const howto = cover.querySelector(".howto");
   let next = sub.nextElementSibling;
   while (next && next.tagName !== "H2") { const n = next.nextElementSibling; howto.appendChild(next); next = n; }
@@ -148,12 +155,13 @@ async (md) => {
 FOOTER = (
     '<div style="width:100%;font-size:8pt;color:#57606a;font-family:Noto Sans,sans-serif;'
     'padding:0 15mm;display:flex;justify-content:space-between;">'
-    "<span>Understand Job Agent in 3 Days</span>"
+    "<span>{title}</span>"
     '<span><span class="pageNumber"></span> / <span class="totalPages"></span></span></div>'
 )
 
 
 def norm(text: str) -> str:
+    text = re.sub(r"\s+([,.:;)])", r"\1", text)  # inline code adds a space before commas
     return re.sub(r"\s+", " ", text).strip().lower()
 
 
@@ -176,27 +184,38 @@ def heading_pages(pdf: Path, headings: list[dict], toc_pages: int) -> dict[str, 
     return found
 
 
-def print_pdf(page, out: Path) -> None:
+def print_pdf(page, out: Path, title: str = DEFAULT_TITLE) -> None:
     page.pdf(
         path=str(out),
         format="A4",
         print_background=True,
         display_header_footer=True,
         header_template="<div></div>",
-        footer_template=FOOTER,
+        footer_template=FOOTER.format(title=html_escape(title)),
         margin={"top": "16mm", "bottom": "18mm", "left": "15mm", "right": "15mm"},
     )
 
 
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Markdown -> A4 PDF")
+    parser.add_argument("md", type=Path)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--title", default=DEFAULT_TITLE, help="footer title")
+    parser.add_argument("--cover", type=Path, help="HTML file shown on the cover")
+    return parser.parse_args()
+
+
 def main() -> None:
-    md_path, out = Path(sys.argv[1]), Path(sys.argv[2])
+    args = parse_args()
+    md_path, out, title = args.md, args.out, args.title
+    cover_html = args.cover.read_text() if args.cover else DEFAULT_COVER
     html = Path(tempfile.mkdtemp()) / "page.html"
     html.write_text(PAGE.format(node=NODE, css=CSS))
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
         page = browser.new_page(viewport={"width": CONTENT_WIDTH_PX, "height": 1100}, device_scale_factor=2.5)
         page.goto(f"file://{html}")
-        info = page.evaluate(RENDER_JS, md_path.read_text())
+        info = page.evaluate(RENDER_JS, [md_path.read_text(), cover_html])
         # Each diagram becomes a PNG <img> (a picture in the PDF, same look everywhere).
         for i in range(info["diagrams"]):
             el = page.locator(f"#diagram-{i}")
@@ -210,7 +229,7 @@ def main() -> None:
             )
         page.evaluate("document.fonts.ready")
         draft = out.with_suffix(".draft.pdf")
-        print_pdf(page, draft)
+        print_pdf(page, draft, title)
         # The cover is page 1; the TOC starts on page 2. Find where the first chapter starts.
         first = info["headings"][0]["text"]
         texts = subprocess.run(
@@ -227,7 +246,7 @@ def main() -> None:
             "document.querySelector(`[data-for='${id}']`).textContent = n; }",
             pages,
         )
-        print_pdf(page, out)
+        print_pdf(page, out, title)
         # The numbers must still be right after filling them in (same layout = same pages).
         check = heading_pages(out, info["headings"], toc_end)
         if check != pages:
