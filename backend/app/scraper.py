@@ -34,7 +34,7 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import Session, select
 
-from app import db, notify, scam
+from app import db, display, notify, scam
 from app.config import settings
 from app.filters import FilterResult, evaluate_post, tags_text, text_hash
 from app.models import AppState, Job, JobStatus, RawPost
@@ -599,6 +599,7 @@ def run_scrape(searches: list[str], max_minutes: float | None = None, sleep: Sle
     max_seconds = (max_minutes or settings.MAX_MINUTES_PER_SEARCH) * 60
     timeouts = 0
     try:
+        display.ensure_display()  # a service has no DISPLAY: find the screen before opening Chrome
         with _start_playwright() as pw:
             context = open_browser(pw)
             try:
@@ -643,6 +644,10 @@ def run_scrape(searches: list[str], max_minutes: float | None = None, sleep: Sle
     except BrowserClosedError as exc:
         log.warning("Scrape stopped: %s", exc)
         status.error = str(exc)
+    except display.NoDisplayError as exc:
+        log.warning("Scrape stopped: %s", exc)
+        status.error = str(exc)
+        notify.notify("LinkedIn scraping can't start", str(exc))
     except Exception as exc:  # background task: anything unexpected is logged and shown in /scrape/status
         log.exception("Scrape failed")
         status.error = _friendly_error(exc)
@@ -681,6 +686,8 @@ def _friendly_error(exc: Exception) -> str:
         return NO_CHROME_MSG
     if "Executable doesn't exist" in text or "playwright install" in text:
         return "Chromium is not installed. Run: .venv/bin/playwright install chromium"
+    if "without having a XServer running" in text or "Missing X server" in text:
+        return display.NO_SCREEN_MSG
     if "ProcessSingleton" in text or "already in use" in text:
         return "The browser profile is in use. Close the other scraper/--login browser window first."
     return f"{type(exc).__name__}: {text}"[:MAX_ERROR_CHARS]
@@ -691,6 +698,7 @@ def _friendly_error(exc: Exception) -> str:
 
 def login() -> None:
     """Open a browser window so you can log in to LinkedIn by hand, once."""
+    display.ensure_display()
     with _start_playwright() as pw:
         context = open_browser(pw)
         page = context.pages[0] if context.pages else context.new_page()

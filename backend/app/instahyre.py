@@ -38,7 +38,7 @@ from urllib.parse import urlsplit
 
 from sqlmodel import Session, select
 
-from app import db, notify, scam
+from app import db, display, notify, scam
 from app.config import DATA_DIR, settings
 from app.models import AppState, Job, JobStatus
 
@@ -268,6 +268,7 @@ class PlaywrightBrowser:
 
         from app.scraper import chrome_installed
 
+        display.ensure_display()  # a service has no DISPLAY: find the screen first
         self._pw = sync_playwright().start()
         profile = settings.instahyre_profile_dir
         profile.mkdir(parents=True, exist_ok=True)
@@ -538,10 +539,13 @@ def run(
             }
     except Exception as exc:  # a crash (browser closed, network down): stop, no pause, tell me
         log.exception("Instahyre run failed")
-        notify.notify("Instahyre clicker run failed", f"{type(exc).__name__}: {str(exc)[:300]}")
+        detail = f"{type(exc).__name__}: {str(exc)[:300]}"
+        if isinstance(exc, display.NoDisplayError):
+            detail = str(exc)  # already plain English
+        notify.notify("Instahyre clicker run failed", detail)
         with db.new_session() as session:
-            _log(session, {"action": "error", "detail": f"{type(exc).__name__}: {str(exc)[:300]}"})
-        return {"error": f"{type(exc).__name__}: {str(exc)[:300]}"}
+            _log(session, {"action": "error", "detail": detail})
+        return {"error": detail}
     finally:
         if browser is not None:
             browser.close()

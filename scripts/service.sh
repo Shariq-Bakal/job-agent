@@ -11,6 +11,22 @@ set -euo pipefail
 APP_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 UNIT_DIR="$HOME/.config/systemd/user"
 SERVICES=(job-agent-backend.service job-agent-frontend.service)
+# The scraper opens a visible Chrome window, so the backend needs the desktop's screen.
+SCREEN_VARS=(DISPLAY XAUTHORITY WAYLAND_DISPLAY)
+
+# Copy this terminal's screen settings into systemd, so the services get them too.
+import_screen() {
+  local present=()
+  for var in "${SCREEN_VARS[@]}"; do
+    [[ -n "${!var:-}" ]] && present+=("$var")
+  done
+  if [[ ${#present[@]} -eq 0 ]]; then
+    echo "Note: no DISPLAY here (not a desktop terminal?). The backend will look for the screen itself."
+    return
+  fi
+  systemctl --user import-environment "${present[@]}"
+  echo "Screen for the browser: DISPLAY=${DISPLAY:-none}"
+}
 
 install() {
   local node_bin
@@ -21,6 +37,7 @@ install() {
       "$APP_DIR/deploy/systemd/$unit" > "$UNIT_DIR/$unit"
   done
   systemctl --user daemon-reload
+  import_screen
   systemctl --user enable --now "${SERVICES[@]}"
   echo "Installed. Dashboard: http://localhost:3000   API: http://localhost:8010"
 }
@@ -43,7 +60,11 @@ logs() {
 case "${1:-}" in
   install) install ;;
   uninstall) uninstall ;;
-  start | stop | restart) systemctl --user "$1" "${SERVICES[@]}" ;;
+  start | restart)
+    import_screen
+    systemctl --user "$1" "${SERVICES[@]}"
+    ;;
+  stop) systemctl --user stop "${SERVICES[@]}" ;;
   status) systemctl --user --no-pager status "${SERVICES[@]}" ;;
   logs) logs "${2:-}" ;;
   *) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;

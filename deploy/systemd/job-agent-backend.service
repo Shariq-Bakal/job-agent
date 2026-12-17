@@ -10,6 +10,9 @@ WorkingDirectory=@APP_DIR@/backend
 # No --reload here: a service should not restart itself on every file save.
 ExecStart=@APP_DIR@/backend/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8010
 Environment=PYTHONUNBUFFERED=1
+# The scraper opens a visible Chrome window. DISPLAY / XAUTHORITY come from the desktop:
+# scripts/service.sh imports them at every start. No fixed DISPLAY=:0 here, it would hide the real
+# one (often :1). If it is still missing, app/display.py finds the desktop screen by itself.
 Restart=on-failure
 RestartSec=10
 # The scheduler may be in the middle of sending: give it time to stop cleanly.

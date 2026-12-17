@@ -114,3 +114,12 @@ def no_internet(monkeypatch):
         pytest.fail(f"a test tried to reach the internet: {address}")
 
     monkeypatch.setattr(socket.socket, "connect", connect)
+
+
+@pytest.fixture(autouse=True)
+def screen_found(monkeypatch):
+    """Every test: pretend the browser has a screen (no real DISPLAY check, no Xvfb).
+    tests/test_display.py tests the real check."""
+    from app import display
+
+    monkeypatch.setattr(display, "ensure_display", lambda env=None: "existing")
